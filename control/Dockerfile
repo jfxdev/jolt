@@ -29,7 +29,8 @@ ARG JOLT_BUILD_DATE=unknown
 LABEL org.opencontainers.image.version="${JOLT_VERSION}" \
       org.opencontainers.image.revision="${JOLT_COMMIT}" \
       org.opencontainers.image.created="${JOLT_BUILD_DATE}"
-RUN apk add --no-cache ca-certificates libgcc su-exec
+# The base tag lags behind security fixes published for the same release.
+RUN apk upgrade --no-cache && apk add --no-cache ca-certificates libgcc su-exec
 COPY --from=backend /out/jolt-control /usr/local/bin/jolt-control
 COPY --from=backend /out/jolt-mcp /usr/local/bin/jolt-mcp
 COPY --from=frontend /src/dist /opt/jolt-control/frontend

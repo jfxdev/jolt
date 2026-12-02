@@ -19,7 +19,8 @@ ARG JOLT_BUILD_DATE=unknown
 LABEL org.opencontainers.image.version="${JOLT_VERSION}" \
       org.opencontainers.image.revision="${JOLT_COMMIT}" \
       org.opencontainers.image.created="${JOLT_BUILD_DATE}"
-RUN apk add --no-cache ca-certificates su-exec
+# The base tag lags behind security fixes published for the same release.
+RUN apk upgrade --no-cache && apk add --no-cache ca-certificates su-exec
 COPY --from=build /out/jolt-node /usr/local/bin/jolt-node
 COPY deploy/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 RUN chmod 0755 /usr/local/bin/docker-entrypoint.sh

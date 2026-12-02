@@ -224,7 +224,16 @@ func TestSignedCopyKeepsRunningWhenLeaseIsRenewedWithSamePolicy(t *testing.T) {
 		if current, _ := env.service.Get(context.Background(), job.ID); current.State == "completed" {
 			break
 		}
-		env.renew(t, job, binding, revision, 4*time.Second, env.rules())
+		envelope := env.lease(t, binding, revision, 4*time.Second, env.rules())
+		if _, err := env.store.RenewJobAuthorization(context.Background(), job.ID, "node", envelope, binding, env.keys, time.Now().UTC()); err != nil {
+			// The copy can finish between the check above and the renewal,
+			// and a finished job refuses new leases.
+			if current, _ := env.service.Get(context.Background(), job.ID); current.State == "completed" {
+				break
+			}
+			t.Fatalf("renew revision %d: %v", revision, err)
+		}
+		env.service.notify()
 	}
 	finished := env.wait(t, job.ID, 30*time.Second, func(j entities.Job) bool {
 		return j.State == "completed" || j.State == "failed" || j.Phase == "waiting_authorization"
