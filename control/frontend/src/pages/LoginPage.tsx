@@ -16,7 +16,7 @@ import { JoltLogo, JoltMark } from "@/components/brand/JoltLogo";
 
 export default function LoginPage() {
   const { login } = useAuth();
-  const [username, setUsername] = useState("admin");
+  const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -89,6 +89,7 @@ export default function LoginPage() {
                   value={username}
                   autoComplete="username"
                   required
+                  autoFocus
                   onChange={(e) => setUsername(e.target.value)}
                 />
               </div>
@@ -100,7 +101,6 @@ export default function LoginPage() {
                   value={password}
                   autoComplete="current-password"
                   required
-                  autoFocus
                   onChange={(e) => setPassword(e.target.value)}
                 />
               </div>
