@@ -88,6 +88,67 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}
+  /api/v1/control-tower/auth/options:
+    get:
+      tags: [Authentication]
+      summary: Ways to sign in
+      description: Public. Tells the login page whether single sign-on through OpenID Connect is configured.
+      security: []
+      responses:
+        '200':
+          description: Available sign-in methods
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [password, oidc]
+                properties:
+                  password: {type: boolean}
+                  oidc:
+                    type: object
+                    required: [enabled]
+                    properties:
+                      enabled: {type: boolean}
+                      display_name: {type: string}
+                      login_url: {type: string}
+  /api/v1/control-tower/auth/oidc/login:
+    get:
+      tags: [Authentication]
+      summary: Start single sign-on
+      description: |
+        Browser navigation, not an API call. Redirects to the OpenID Connect
+        provider with the authorization code flow, PKCE (S256), state and nonce,
+        and sets the short-lived jolt_oidc_state cookie. On failure redirects to
+        /login?error=<code>. Returns 404 when single sign-on is not configured.
+      security: []
+      parameters:
+        - name: return_to
+          in: query
+          description: Path on this origin to open after signing in; anything else falls back to /.
+          schema: {type: string}
+      responses:
+        '302': {description: Redirect to the identity provider, or to /login?error=<code>}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/v1/control-tower/auth/oidc/callback:
+    get:
+      tags: [Authentication]
+      summary: Finish single sign-on
+      description: |
+        Redirect URI registered with the identity provider. Verifies state, the
+        ID token and its nonce, creates the account on first login, applies the
+        provider's group mapping, sets the session cookie and redirects to the
+        return path. Failures redirect to /login?error=<code> with one of
+        oidc_state_invalid, oidc_denied, oidc_failed, oidc_unavailable,
+        oidc_no_access, oidc_username_conflict, oidc_disabled_user or
+        insecure_transport.
+      security: []
+      parameters:
+        - {name: code, in: query, schema: {type: string}}
+        - {name: state, in: query, schema: {type: string}}
+        - {name: error, in: query, schema: {type: string}}
+      responses:
+        '302': {description: Redirect to the return path, or to /login?error=<code>}
+        '404': {$ref: '#/components/responses/Error'}
   /api/v1/control-tower/auth/logout:
     post:
       tags: [Authentication]
@@ -1762,6 +1823,10 @@ components:
         username: {type: string}
         role: {type: string, enum: [admin, operator, service_account]}
         enabled: {type: boolean}
+        auth_source:
+          type: string
+          enum: [local, oidc]
+          description: oidc accounts sign in through the identity provider and cannot have a password.
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
     PermissionsRequest:

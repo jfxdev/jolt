@@ -72,6 +72,9 @@ openssl rand -base64 32 > secrets/node_metrics_token
 chmod 600 secrets/*
 ```
 
+Para SSO ([OIDC.md](OIDC.md)), salve o client secret do provedor em
+`secrets/` e aponte `CONTROL_TOWER_OIDC_CLIENT_SECRET_FILE` para ele.
+
 Todos os secrets devem ser legíveis pelo `PUID` selecionado, inclusive no node
 remoto. Se criá-los como root com `umask 077`, ajuste o owner sem abrir as
 permissões: com os padrões `PUID=1000` e `PGID=1000`, use

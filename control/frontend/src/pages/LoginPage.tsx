@@ -1,7 +1,9 @@
-import { useState, type FormEvent } from "react";
-import { ArrowRight } from "lucide-react";
+import { useEffect, useState, type FormEvent } from "react";
+import { useSearchParams } from "react-router-dom";
+import { ArrowRight, KeyRound } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
-import { Button } from "@/components/ui/button";
+import { api } from "@/lib/api";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -11,15 +13,52 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import type { ApiError } from "@/lib/types";
+import { Separator } from "@/components/ui/separator";
+import type { ApiError, AuthOptions } from "@/lib/types";
 import { JoltLogo, JoltMark } from "@/components/brand/JoltLogo";
+
+// The single sign-on callback sends the browser back here with one of these
+// codes when it cannot sign the person in.
+const ssoErrors: Record<string, string> = {
+  oidc_state_invalid: "O login por SSO expirou ou não foi iniciado aqui. Tente novamente.",
+  oidc_denied: "O provedor de identidade não autorizou o login.",
+  oidc_failed: "Não foi possível concluir o login por SSO.",
+  oidc_unavailable: "O provedor de identidade não está acessível no momento.",
+  oidc_no_access: "Sua conta não pertence a nenhum grupo com acesso à torre.",
+  oidc_username_conflict:
+    "Já existe um usuário local com esse nome. Peça a um administrador para resolver.",
+  oidc_disabled_user: "Seu usuário está desativado.",
+  insecure_transport:
+    "A Control Tower exige HTTPS para manter a sessão. Acesse por HTTPS.",
+};
 
 export default function LoginPage() {
   const { login } = useAuth();
+  const [searchParams] = useSearchParams();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
-  const [error, setError] = useState("");
+  const [error, setError] = useState(() => {
+    const code = searchParams.get("error");
+    return code ? ssoErrors[code] || ssoErrors.oidc_failed : "";
+  });
   const [submitting, setSubmitting] = useState(false);
+  const [options, setOptions] = useState<AuthOptions | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .authOptions()
+      .then((result) => {
+        if (active) setOptions(result);
+      })
+      // Without the options the password form still works.
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const sso = options?.oidc.enabled ? options.oidc : null;
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
@@ -80,7 +119,22 @@ export default function LoginPage() {
             <CardTitle className="text-2xl">Bem-vindo de volta</CardTitle>
             <CardDescription>Sessão protegida e auditável</CardDescription>
           </CardHeader>
-          <CardContent>
+          <CardContent className="grid gap-4">
+            {sso?.login_url ? (
+              <>
+                <a
+                  href={sso.login_url}
+                  className={buttonVariants({ variant: "outline" })}
+                >
+                  <KeyRound /> Entrar com {sso.display_name || "SSO"}
+                </a>
+                <div className="flex items-center gap-3 text-xs text-muted-foreground">
+                  <Separator className="flex-1" />
+                  ou
+                  <Separator className="flex-1" />
+                </div>
+              </>
+            ) : null}
             <form className="grid gap-4" onSubmit={handleSubmit}>
               <div className="grid gap-2">
                 <Label htmlFor="username">Usuário</Label>

@@ -11,6 +11,10 @@ Defina `CONTROL_TOWER_PUBLIC_BASE_URL=https://control.example.test` e mantenha
 longa duração. O Jolt deliberadamente não confia em `X-Forwarded-For` para o
 lockout; use o proxy/firewall para limites por IP adicionais.
 
+Com SSO ([OIDC.md](OIDC.md)), a redirect URI cadastrada no provedor é
+`CONTROL_TOWER_PUBLIC_BASE_URL/api/v1/control-tower/auth/oidc/callback`; o
+proxy deve repassar essa rota como as demais da API.
+
 ## Nginx — Control Tower
 
 ```nginx

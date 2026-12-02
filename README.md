@@ -149,6 +149,7 @@ Product and historical references:
 - [`docs/REMEDIATION.md`](docs/REMEDIATION.md), [`docs/DISCOVERY.md`](docs/DISCOVERY.md), [`docs/RELEASE_0.1.0.md`](docs/RELEASE_0.1.0.md) — historical analysis; where they conflict, the current documents above prevail.
 - [`docs/TRANSFERS_API.md`](docs/TRANSFERS_API.md), [`docs/SHARING_AND_BROWSING.md`](docs/SHARING_AND_BROWSING.md), [`docs/ACCESS_CENTER.md`](docs/ACCESS_CENTER.md).
 - [`docs/BRANDING.md`](docs/BRANDING.md) — logo, color, type and icon usage.
+- [`docs/OIDC.md`](docs/OIDC.md) — single sign-on through OpenID Connect (Pocket ID, Authelia, …).
 
 **Production status:** mature for a release candidate, not yet declared
 production-ready while the final container/browser/recovery, full-scale and
@@ -473,6 +474,10 @@ transfer grants before forwarding a request to either node.
 - `CONTROL_TOWER_SECURE_COOKIES` defaults to `true`. Set it to `false` only to
   reach the UI over plain HTTP on a trusted network; the session cookie then
   travels unencrypted and the Control Tower logs a warning at startup.
+- Single sign-on through OpenID Connect is optional (`CONTROL_TOWER_OIDC_*`,
+  see [docs/OIDC.md](docs/OIDC.md)). Accounts are linked by issuer and subject,
+  created on first login and given access only through mapped provider groups;
+  the local admin password keeps working as the break-glass account.
 
 The Control Tower database schema, sessions, policies, audit records, indexes,
 and encrypted credential fields are stored inside a full-page SQLCipher

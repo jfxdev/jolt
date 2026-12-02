@@ -1,6 +1,7 @@
 import type { DestructivePlan } from "./destructive-plan";
 import type {
   ApiError,
+  AuthOptions,
   AccessGroup,
   Connection,
   ConnectionStatus,
@@ -195,6 +196,8 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ paths }),
     }),
+  authOptions: () =>
+    request<AuthOptions>("/api/v1/control-tower/auth/options"),
   login: (username: string, password: string) =>
     request<{ user: AuthUser }>("/api/v1/control-tower/auth/login", {
       method: "POST",

@@ -28,6 +28,7 @@ import (
 	"github.com/jfxdev/jolt/control/internal/buildinfo"
 	"github.com/jfxdev/jolt/control/internal/config"
 	"github.com/jfxdev/jolt/control/internal/metrics"
+	"github.com/jfxdev/jolt/control/internal/oidclogin"
 	"github.com/jfxdev/jolt/control/internal/rbac"
 	"github.com/jfxdev/jolt/control/internal/security"
 	"github.com/jfxdev/jolt/control/internal/store"
@@ -59,6 +60,8 @@ type Server struct {
 	client       *http.Client
 	registry     *metrics.Registry
 	log          *slog.Logger
+	// oidc is nil unless single sign-on is configured.
+	oidc *oidclogin.Client
 }
 
 // New builds the Control Tower handler. It fails when the configured node TLS
@@ -143,6 +146,9 @@ func newServerHandler(cfg config.Config, storage *store.Store, logger *slog.Logg
 		registry:    registry,
 		log:         logger,
 	}
+	if cfg.OIDC != nil {
+		s.oidc = oidclogin.New(cfg.OIDC, nil)
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", s.health)
 	mux.HandleFunc("GET /livez", s.health)
@@ -150,7 +156,10 @@ func newServerHandler(cfg config.Config, storage *store.Store, logger *slog.Logg
 	if cfg.MetricsToken != "" {
 		mux.HandleFunc("GET /metrics", s.metricsHandler)
 	}
+	mux.HandleFunc("GET /api/v1/control-tower/auth/options", s.authOptions)
 	mux.HandleFunc("POST /api/v1/control-tower/auth/login", s.login)
+	mux.HandleFunc("GET /api/v1/control-tower/auth/oidc/login", s.oidcLogin)
+	mux.HandleFunc("GET /api/v1/control-tower/auth/oidc/callback", s.oidcCallback)
 	mux.Handle("POST /api/v1/control-tower/auth/logout", s.auth(http.HandlerFunc(s.logout)))
 	mux.Handle("GET /api/v1/control-tower/auth/me", s.auth(http.HandlerFunc(s.me)))
 	mux.Handle("GET /api/v1/control-tower/about", s.auth(http.HandlerFunc(s.about)))
@@ -469,20 +478,24 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	token, digest, err := security.RandomToken()
-	if err != nil {
+	if err := s.startUserSession(w, r, user); err != nil {
+		if errors.Is(err, errInsecureTransport) {
+			writeError(w, r, http.StatusMisdirectedRequest, "insecure_transport",
+				"A Control Tower exige HTTPS para manter a sessão. Acesse por HTTPS ou "+
+					"defina CONTROL_TOWER_SECURE_COOKIES=false em uma rede confiável.")
+			return
+		}
 		s.fail(w, r, err)
 		return
 	}
-	expires := time.Now().UTC().Add(12 * time.Hour)
-	if err := s.store.CreateSession(r.Context(), digest, user.ID, expires); err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	http.SetCookie(w, &http.Cookie{
-		Name: sessionCookie, Value: token, Path: "/", Expires: expires,
-		HttpOnly: true, Secure: s.config.SecureCookies, SameSite: http.SameSiteStrictMode,
-	})
+	s.store.Audit(r.Context(), user.ID, "login", "control-tower", "allowed", r.Header.Get("X-Correlation-ID"))
+	writeJSON(w, http.StatusOK, map[string]any{"user": publicUser(user)})
+}
+
+var errInsecureTransport = errors.New("secure session cookie over plaintext HTTP")
+
+// startUserSession creates a browser session for user and sets its cookie.
+func (s *Server) startUserSession(w http.ResponseWriter, r *http.Request, user store.User) error {
 	// A Secure cookie is dropped by the browser over plain HTTP unless the
 	// origin is a secure context such as localhost. Silently issuing one makes
 	// login appear to succeed and then fail, so the misconfiguration is
@@ -491,14 +504,22 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		s.log.Error("refusing to issue a Secure session cookie over plaintext HTTP",
 			"host", r.Host,
 			"hint", "serve the Control Tower over HTTPS, or set CONTROL_TOWER_SECURE_COOKIES=false on a trusted network")
-		writeError(w, r, http.StatusMisdirectedRequest, "insecure_transport",
-			"A Control Tower exige HTTPS para manter a sessão. Acesse por HTTPS ou "+
-				"defina CONTROL_TOWER_SECURE_COOKIES=false em uma rede confiável.")
-		return
+		return errInsecureTransport
 	}
+	token, digest, err := security.RandomToken()
+	if err != nil {
+		return err
+	}
+	expires := time.Now().UTC().Add(12 * time.Hour)
+	if err := s.store.CreateSession(r.Context(), digest, user.ID, expires); err != nil {
+		return err
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name: sessionCookie, Value: token, Path: "/", Expires: expires,
+		HttpOnly: true, Secure: s.config.SecureCookies, SameSite: http.SameSiteStrictMode,
+	})
 	s.registry.Inc("jolt_control_logins_total")
-	s.store.Audit(r.Context(), user.ID, "login", "control-tower", "allowed", r.Header.Get("X-Correlation-ID"))
-	writeJSON(w, http.StatusOK, map[string]any{"user": publicUser(user)})
+	return nil
 }
 
 // requestIsSecureContext reports whether the browser will accept a Secure
@@ -652,7 +673,7 @@ func (s *Server) createUser(w http.ResponseWriter, r *http.Request) {
 	now := time.Now().UTC()
 	user := store.User{
 		ID: randomID("usr"), Username: request.Username, PasswordHash: passwordHash,
-		Role: request.Role, Enabled: enabled, CreatedAt: now, UpdatedAt: now,
+		Role: request.Role, Enabled: enabled, AuthSource: store.AuthSourceLocal, CreatedAt: now, UpdatedAt: now,
 	}
 	if err := s.store.CreateUser(r.Context(), user); err != nil {
 		if errors.Is(err, store.ErrConflict) {
@@ -703,6 +724,11 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request) {
 	if !validUsername(current.Username) || !validUserRole(current.Role) || (password != "" && len(password) < 12) {
 		s.auditUserMutation(r, "update", resource, "denied")
 		writeError(w, r, http.StatusBadRequest, "invalid_user", "Nome, role ou senha inválidos.")
+		return
+	}
+	if password != "" && current.AuthSource == store.AuthSourceOIDC {
+		s.auditUserMutation(r, "update", resource, "denied")
+		writeError(w, r, http.StatusBadRequest, "password_not_applicable", "Usuários de SSO entram pelo provedor de identidade e não têm senha.")
 		return
 	}
 	actor := currentUser(r)
@@ -4888,7 +4914,7 @@ func currentActorType(r *http.Request) string {
 }
 
 func publicUser(user store.User) map[string]any {
-	return map[string]any{"user_id": user.ID, "username": user.Username, "role": user.Role, "enabled": user.Enabled}
+	return map[string]any{"user_id": user.ID, "username": user.Username, "role": user.Role, "enabled": user.Enabled, "auth_source": user.AuthSource}
 }
 
 func resultForStatus(status int) string {
