@@ -83,14 +83,13 @@ type OIDCIdentity struct {
 	Role     string
 	// RoleIDs are the custom roles the person's groups grant now.
 	RoleIDs []string
-	// ManagedRoleIDs are all custom roles the provider manages. Those the
-	// person no longer holds are removed; other roles are left alone.
-	ManagedRoleIDs []string
 }
 
 // ProvisionOIDCUser finds the account linked to the issuer and subject, or
-// creates one, and brings its role and provider-managed custom roles in line
-// with the identity. An account is linked only by issuer and subject, never by
+// creates one, and brings its role and provider-granted custom roles in line
+// with the identity. A custom role counts as provider-granted only when a
+// login added it; those the identity no longer grants are removed, even after
+// their mapping is deleted, while roles assigned by hand are left alone. An account is linked only by issuer and subject, never by
 // name: a username already taken returns ErrConflict.
 func (s *Store) ProvisionOIDCUser(ctx context.Context, identity OIDCIdentity, newID string, now time.Time) (User, bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -148,19 +147,33 @@ func (s *Store) ProvisionOIDCUser(ctx context.Context, identity OIDCIdentity, ne
 			return User{}, false, err
 		}
 	}
-	for _, roleID := range identity.ManagedRoleIDs {
+	granted, err := oidcRoleGrants(ctx, tx, userID)
+	if err != nil {
+		return User{}, false, err
+	}
+	for _, roleID := range granted {
 		if slices.Contains(identity.RoleIDs, roleID) {
 			continue
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM user_roles WHERE user_id=? AND role_id=?`, userID, roleID); err != nil {
 			return User{}, false, err
 		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM oidc_role_grants WHERE user_id=? AND role_id=?`, userID, roleID); err != nil {
+			return User{}, false, err
+		}
 	}
 	for _, roleID := range identity.RoleIDs {
 		// A mapped role that no longer exists is skipped rather than failing
 		// every login.
-		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO user_roles(user_id,role_id,created_at) SELECT ?,id,? FROM roles WHERE id=?`, userID, stamp, roleID); err != nil {
+		result, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO user_roles(user_id,role_id,created_at) SELECT ?,id,? FROM roles WHERE id=?`, userID, stamp, roleID)
+		if err != nil {
 			return User{}, false, err
+		}
+		// A role the person already held by hand stays theirs by hand.
+		if added, _ := result.RowsAffected(); added == 1 {
+			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO oidc_role_grants(user_id,role_id,created_at) VALUES(?,?,?)`, userID, roleID, stamp); err != nil {
+				return User{}, false, err
+			}
 		}
 	}
 	user, err := scanUser(tx.QueryRowContext(ctx, userSelect+` WHERE id=?`, userID))
@@ -171,4 +184,21 @@ func (s *Store) ProvisionOIDCUser(ctx context.Context, identity OIDCIdentity, ne
 		return User{}, false, err
 	}
 	return user, created, nil
+}
+
+func oidcRoleGrants(ctx context.Context, tx *sql.Tx, userID string) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT role_id FROM oidc_role_grants WHERE user_id=? ORDER BY role_id`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var roleIDs []string
+	for rows.Next() {
+		var roleID string
+		if err := rows.Scan(&roleID); err != nil {
+			return nil, err
+		}
+		roleIDs = append(roleIDs, roleID)
+	}
+	return roleIDs, rows.Err()
 }

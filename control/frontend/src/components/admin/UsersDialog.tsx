@@ -65,10 +65,9 @@ export function UsersDialog({
   const [policies, setPolicies] = useState<Policy[]>([]);
   const [editingId, setEditingId] = useState("");
   // Single sign-on accounts sign in through the identity provider and have no
-  // password to change.
-  const editingSSO =
-    users.find((target) => target.user_id === editingId)?.auth_source ===
-    "oidc";
+  // password to change. Kept apart from the list, which a search can replace
+  // while the account is open.
+  const [editingSSO, setEditingSSO] = useState(false);
   const [form, setForm] = useState<UserForm>(EMPTY);
   const [roleIds, setRoleIds] = useState<string[]>([]);
   const [policyIds, setPolicyIds] = useState<string[]>([]);
@@ -118,6 +117,7 @@ export function UsersDialog({
 
   function reset() {
     setEditingId("");
+    setEditingSSO(false);
     setForm(EMPTY);
     setRoleIds([]);
     setPolicyIds([]);
@@ -135,6 +135,7 @@ export function UsersDialog({
 
   async function edit(target: User) {
     setEditingId(target.user_id);
+    setEditingSSO(target.auth_source === "oidc");
     setForm({
       username: target.username,
       password: "",

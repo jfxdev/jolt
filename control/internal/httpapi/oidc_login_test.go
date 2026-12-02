@@ -241,6 +241,22 @@ func TestOIDCLoginReadsGroupsFromUserinfo(t *testing.T) {
 	}
 }
 
+func TestOIDCLoginPrefersUsernameClaimFromUserinfoOverEmail(t *testing.T) {
+	f := newOIDCFixture(t)
+	// The email's local part is the bootstrap admin's name; the configured
+	// claim, only in userinfo, must win over it.
+	f.idp.claims = map[string]any{"email": "admin@example.com", "groups": []string{"people"}}
+	f.idp.userinfoClaims = map[string]any{"sub": "person-1", "preferred_username": "carol"}
+	cookie, state := f.begin(t, "")
+	response := f.callback(t, cookie, "code=good-code&state="+url.QueryEscape(state))
+	if response.Header().Get("Location") != "/" || sessionFrom(response) == "" {
+		t.Fatalf("callback location = %q", response.Header().Get("Location"))
+	}
+	if user, err := f.storage.UserByUsername(context.Background(), "carol"); err != nil || user.Role != "operator" {
+		t.Fatalf("user = %+v, %v", user, err)
+	}
+}
+
 func TestOIDCLoginRejections(t *testing.T) {
 	for name, tc := range map[string]struct {
 		prepare   func(*fakeIdP)

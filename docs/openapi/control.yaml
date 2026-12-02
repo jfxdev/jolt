@@ -127,7 +127,7 @@ paths:
           description: Path on this origin to open after signing in; anything else falls back to /.
           schema: {type: string}
       responses:
-        '302': {description: Redirect to the identity provider, or to /login?error=<code>}
+        '302': {description: 'Redirect to the identity provider, or to /login?error=<code>'}
         '404': {$ref: '#/components/responses/Error'}
   /api/v1/control-tower/auth/oidc/callback:
     get:
@@ -147,7 +147,7 @@ paths:
         - {name: state, in: query, schema: {type: string}}
         - {name: error, in: query, schema: {type: string}}
       responses:
-        '302': {description: Redirect to the return path, or to /login?error=<code>}
+        '302': {description: 'Redirect to the return path, or to /login?error=<code>'}
         '404': {$ref: '#/components/responses/Error'}
   /api/v1/control-tower/auth/logout:
     post:

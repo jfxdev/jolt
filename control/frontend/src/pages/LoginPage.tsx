@@ -39,7 +39,12 @@ export default function LoginPage() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState(() => {
     const code = searchParams.get("error");
-    return code ? ssoErrors[code] || ssoErrors.oidc_failed : "";
+    if (!code) return "";
+    // An own-property check keeps codes such as __proto__ from reaching the
+    // object's prototype.
+    return Object.hasOwn(ssoErrors, code)
+      ? ssoErrors[code]
+      : ssoErrors.oidc_failed;
   });
   const [submitting, setSubmitting] = useState(false);
   const [options, setOptions] = useState<AuthOptions | null>(null);

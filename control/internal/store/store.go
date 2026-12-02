@@ -404,6 +404,12 @@ CREATE TABLE IF NOT EXISTS user_identities (
  FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_user_identities_user ON user_identities(user_id);
+CREATE TABLE IF NOT EXISTS oidc_role_grants (
+ user_id TEXT NOT NULL, role_id TEXT NOT NULL, created_at TEXT NOT NULL,
+ PRIMARY KEY(user_id,role_id),
+ FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE,
+ FOREIGN KEY(role_id) REFERENCES roles(id) ON DELETE CASCADE
+);
 CREATE TABLE IF NOT EXISTS oidc_login_states (
  state_hash TEXT PRIMARY KEY, nonce TEXT NOT NULL, code_verifier TEXT NOT NULL,
  return_to TEXT NOT NULL, expires_at TEXT NOT NULL
@@ -1933,6 +1939,9 @@ func (s *Store) DeleteUser(ctx context.Context, id string) error {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM user_identities WHERE user_id=?`, id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM oidc_role_grants WHERE user_id=?`, id); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM users WHERE id=?`, id); err != nil {

@@ -141,7 +141,10 @@ func (c *Client) Exchange(ctx context.Context, code, verifier, nonce string) (Id
 		return Identity{}, fmt.Errorf("%w: %v", ErrInvalidResponse, err)
 	}
 	identity := Identity{Issuer: idToken.Issuer, Subject: idToken.Subject}
-	username := c.username(claims)
+	// The configured claim wins wherever it is found; the email address is
+	// only a fallback once both the ID token and userinfo lack it.
+	username := stringClaim(claims, c.cfg.UsernameClaim)
+	email := stringClaim(claims, "email")
 	groups, hasGroups := stringsClaim(claims, c.cfg.GroupsClaim)
 	if username == "" || !hasGroups {
 		info, err := provider.UserInfo(ctx, oauth2.StaticTokenSource(token))
@@ -156,27 +159,25 @@ func (c *Client) Exchange(ctx context.Context, code, verifier, nonce string) (Id
 			return Identity{}, fmt.Errorf("%w: %v", ErrInvalidResponse, err)
 		}
 		if username == "" {
-			username = c.username(infoClaims)
+			username = stringClaim(infoClaims, c.cfg.UsernameClaim)
+		}
+		if email == "" {
+			email = stringClaim(infoClaims, "email")
 		}
 		if !hasGroups {
 			groups, _ = stringsClaim(infoClaims, c.cfg.GroupsClaim)
 		}
 	}
+	if username == "" && email != "" {
+		username, _, _ = strings.Cut(email, "@")
+	}
 	identity.Username, identity.Groups = username, groups
 	return identity, nil
 }
 
-// username takes the configured claim, falling back to the part of the email
-// address before the @.
-func (c *Client) username(claims map[string]any) string {
-	if value, _ := claims[c.cfg.UsernameClaim].(string); strings.TrimSpace(value) != "" {
-		return strings.TrimSpace(value)
-	}
-	if email, _ := claims["email"].(string); email != "" {
-		local, _, _ := strings.Cut(strings.TrimSpace(email), "@")
-		return local
-	}
-	return ""
+func stringClaim(claims map[string]any, name string) string {
+	value, _ := claims[name].(string)
+	return strings.TrimSpace(value)
 }
 
 // stringsClaim accepts a JSON array of strings or a single string.

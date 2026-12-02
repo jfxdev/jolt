@@ -50,7 +50,7 @@ func TestOIDCConfiguration(t *testing.T) {
 		oidc.UsernameClaim != "preferred_username" || oidc.GroupsClaim != "groups" {
 		t.Fatalf("unexpected oidc config: %+v", oidc)
 	}
-	if !slices.Equal(oidc.RoleMappings["media"], []string{"role_media", "role_read"}) || !slices.Equal(oidc.MappedRoleIDs(), []string{"role_media", "role_read"}) {
+	if !slices.Equal(oidc.RoleMappings["media"], []string{"role_media", "role_read"}) || !slices.Equal(oidc.RoleMappings["backup"], []string{"role_read"}) {
 		t.Fatalf("unexpected role mappings: %+v", oidc.RoleMappings)
 	}
 }

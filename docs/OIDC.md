@@ -36,7 +36,7 @@ detalhado fica no log e na auditoria (`login`, `denied`, `detail.method=oidc`).
 | `CONTROL_TOWER_OIDC_CLIENT_SECRET` / `_FILE` | — | Client secret. Opcional para clients públicos (PKCE). |
 | `CONTROL_TOWER_OIDC_DISPLAY_NAME` | `SSO` | Texto do botão: "Entrar com …". |
 | `CONTROL_TOWER_OIDC_SCOPES` | `openid profile email groups` | Escopos pedidos; precisa conter `openid`. |
-| `CONTROL_TOWER_OIDC_USERNAME_CLAIM` | `preferred_username` | Claim do nome de usuário. Sem ela, usa a parte do `email` antes do `@`. |
+| `CONTROL_TOWER_OIDC_USERNAME_CLAIM` | `preferred_username` | Claim do nome de usuário, procurada no ID token e depois no userinfo. Só quando nenhum dos dois a traz é usada a parte do `email` antes do `@`. |
 | `CONTROL_TOWER_OIDC_GROUPS_CLAIM` | `groups` | Claim com a lista de grupos. |
 | `CONTROL_TOWER_OIDC_ADMIN_GROUPS` | — | Grupos (separados por vírgula) que viram **admin**. |
 | `CONTROL_TOWER_OIDC_OPERATOR_GROUPS` | — | Grupos que viram **operator**. |
@@ -47,6 +47,28 @@ cadastrar no provedor é `CONTROL_TOWER_PUBLIC_BASE_URL` +
 `/api/v1/control-tower/auth/oidc/callback`. Ao menos um mapeamento de grupo é
 obrigatório. `CONTROL_TOWER_ADMIN_PASSWORD` continua obrigatório.
 
+### Client secret no deploy de produção
+
+Com `deploy/docker-compose.yml`, o arquivo do secret precisa ser montado no
+container. Crie `deploy/docker-compose.override.yml`, que o Compose carrega
+automaticamente:
+
+```yaml
+services:
+  jolt-control:
+    volumes:
+      - ./secrets/oidc_client_secret:/run/secrets/oidc_client_secret:ro
+```
+
+e defina no `.env`:
+
+```sh
+CONTROL_TOWER_OIDC_CLIENT_SECRET_FILE=/run/secrets/oidc_client_secret
+```
+
+Se o arquivo apontado não puder ser lido, o Control Tower não inicia, nem mesmo
+para login por senha. Sem `CONTROL_TOWER_OIDC_ISSUER_URL`, nada disso é lido.
+
 O provedor é descoberto (`/.well-known/openid-configuration`) no primeiro login,
 não na inicialização: o Control Tower sobe mesmo com o provedor fora, e o botão
 de SSO responde "provedor indisponível" até ele voltar.
@@ -54,8 +76,10 @@ de SSO responde "provedor indisponível" até ele voltar.
 ## Grupos e acesso
 
 - O provedor é a fonte da verdade a cada login: o nível (admin/operator) e as
-  roles de `CONTROL_TOWER_OIDC_ROLE_MAPPINGS` são reaplicados. Roles atribuídas
-  à mão fora do mapeamento permanecem.
+  roles de `CONTROL_TOWER_OIDC_ROLE_MAPPINGS` são reaplicados. O Jolt lembra
+  quais roles foram concedidas pelo provedor e as remove quando deixam de ser
+  concedidas, inclusive quando a entrada do mapeamento é apagada. Roles
+  atribuídas à mão (mesmo que o provedor também as conceda) permanecem.
 - Operator sem role não tem acesso a arquivos; use roles (pela UI ou pelo mapa)
   para conceder políticas.
 - Um login que rebaixaria o último administrador ativo é recusado.
@@ -90,7 +114,7 @@ de SSO responde "provedor indisponível" até ele voltar.
 CONTROL_TOWER_PUBLIC_BASE_URL=https://jolt.example.com
 CONTROL_TOWER_OIDC_ISSUER_URL=https://id.example.com
 CONTROL_TOWER_OIDC_CLIENT_ID=<client id>
-CONTROL_TOWER_OIDC_CLIENT_SECRET_FILE=/run/secrets/jolt_oidc_client_secret
+CONTROL_TOWER_OIDC_CLIENT_SECRET_FILE=/run/secrets/oidc_client_secret
 CONTROL_TOWER_OIDC_DISPLAY_NAME="Pocket ID"
 CONTROL_TOWER_OIDC_ADMIN_GROUPS=jolt-admins
 CONTROL_TOWER_OIDC_OPERATOR_GROUPS=jolt-users
@@ -126,7 +150,7 @@ identity_providers:
 ```sh
 CONTROL_TOWER_OIDC_ISSUER_URL=https://auth.example.com
 CONTROL_TOWER_OIDC_CLIENT_ID=jolt
-CONTROL_TOWER_OIDC_CLIENT_SECRET_FILE=/run/secrets/jolt_oidc_client_secret
+CONTROL_TOWER_OIDC_CLIENT_SECRET_FILE=/run/secrets/oidc_client_secret
 CONTROL_TOWER_OIDC_DISPLAY_NAME=Authelia
 CONTROL_TOWER_OIDC_ADMIN_GROUPS=admins
 ```

@@ -146,7 +146,7 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 	detail["username"] = username
 	user, created, err := s.store.ProvisionOIDCUser(r.Context(), store.OIDCIdentity{
 		Issuer: identity.Issuer, Subject: identity.Subject, Username: username, Role: access.Role,
-		RoleIDs: access.RoleIDs, ManagedRoleIDs: s.oidc.Config().MappedRoleIDs(),
+		RoleIDs: access.RoleIDs,
 	}, randomID("usr"), now)
 	switch {
 	case errors.Is(err, store.ErrConflict):

@@ -33,9 +33,8 @@ func TestProvisionOIDCUserCreatesAndSyncsAccess(t *testing.T) {
 	if err := storage.EnsureAdmin(ctx, "usr_admin", "admin", "hash"); err != nil {
 		t.Fatal(err)
 	}
-	managed := []string{"role_media", "role_backup", "role_missing"}
 	identity := OIDCIdentity{Issuer: "https://id.example.com", Subject: "sub-1", Username: "alice", Role: "operator",
-		RoleIDs: []string{"role_media", "role_missing"}, ManagedRoleIDs: managed}
+		RoleIDs: []string{"role_media", "role_missing"}}
 	user, created, err := storage.ProvisionOIDCUser(ctx, identity, "usr_alice", now)
 	if err != nil || !created || user.ID != "usr_alice" || user.AuthSource != AuthSourceOIDC || user.Role != "operator" || !user.Enabled {
 		t.Fatalf("user = %+v, created = %v, err = %v", user, created, err)
@@ -53,8 +52,10 @@ func TestProvisionOIDCUserCreatesAndSyncsAccess(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The next login follows the provider for its own roles only, keeps the
-	// name, and promotes.
+	// The next login follows the provider for the roles it granted, keeps the
+	// name, and promotes. role_media is gone from the mapping, as when an
+	// operator deletes its entry, so it is removed; role_manual was assigned
+	// by hand and stays.
 	identity.Username, identity.Role, identity.RoleIDs = "alice-renamed", "admin", []string{"role_backup"}
 	user, created, err = storage.ProvisionOIDCUser(ctx, identity, "usr_unused", now.Add(time.Minute))
 	if err != nil || created || user.ID != "usr_alice" || user.Username != "alice" || user.Role != "admin" {
@@ -84,6 +85,35 @@ func TestProvisionOIDCUserCreatesAndSyncsAccess(t *testing.T) {
 	}
 	if _, _, err := storage.ProvisionOIDCUser(ctx, identity, "usr_unused", now); !errors.Is(err, ErrUserDisabled) {
 		t.Fatalf("disabled account signed in: %v", err)
+	}
+}
+
+func TestProvisionOIDCUserLeavesRolesHeldByHand(t *testing.T) {
+	ctx := context.Background()
+	storage := openOIDCTestStore(t)
+	now := time.Now().UTC()
+	if err := storage.CreateRole(ctx, Role{ID: "role_media", Name: "media", CreatedAt: now, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	identity := OIDCIdentity{Issuer: "https://id.example.com", Subject: "sub", Username: "dave", Role: "operator"}
+	user, _, err := storage.ProvisionOIDCUser(ctx, identity, "usr_dave", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Given by hand first, then also granted by the provider.
+	if err := storage.SetUserRoles(ctx, user.ID, []string{"role_media"}); err != nil {
+		t.Fatal(err)
+	}
+	identity.RoleIDs = []string{"role_media"}
+	if _, _, err := storage.ProvisionOIDCUser(ctx, identity, "", now); err != nil {
+		t.Fatal(err)
+	}
+	identity.RoleIDs = nil
+	if _, _, err := storage.ProvisionOIDCUser(ctx, identity, "", now); err != nil {
+		t.Fatal(err)
+	}
+	if roles, _ := storage.UserRoleIDs(ctx, user.ID); !slices.Equal(roles, []string{"role_media"}) {
+		t.Fatalf("hand-assigned role removed: %v", roles)
 	}
 }
 

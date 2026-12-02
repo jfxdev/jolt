@@ -33,3 +33,11 @@ test("login explains a failed SSO attempt", async ({ page }) => {
   await page.goto("/login?error=oidc_no_access");
   await expect(page.getByText("Sua conta não pertence a nenhum grupo com acesso à torre.")).toBeVisible();
 });
+
+test("login falls back to a generic message for unknown SSO codes", async ({ page }) => {
+  await mockAuth(page, { enabled: true, display_name: "SSO", login_url: "/api/v1/control-tower/auth/oidc/login" });
+  for (const code of ["__proto__", "constructor", "made_up"]) {
+    await page.goto(`/login?error=${code}`);
+    await expect(page.getByText("Não foi possível concluir o login por SSO.")).toBeVisible();
+  }
+});

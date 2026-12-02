@@ -34,22 +34,6 @@ type OIDC struct {
 	RoleMappings map[string][]string
 }
 
-// MappedRoleIDs lists every custom role the provider manages, so a login can
-// remove the ones a person no longer holds without touching roles given by
-// hand.
-func (o *OIDC) MappedRoleIDs() []string {
-	var ids []string
-	for _, roles := range o.RoleMappings {
-		for _, role := range roles {
-			if !slices.Contains(ids, role) {
-				ids = append(ids, role)
-			}
-		}
-	}
-	slices.Sort(ids)
-	return ids
-}
-
 // loadOIDC returns nil when CONTROL_TOWER_OIDC_ISSUER_URL is unset.
 func loadOIDC(publicBaseURL string) (*OIDC, error) {
 	issuer := strings.TrimSpace(os.Getenv("CONTROL_TOWER_OIDC_ISSUER_URL"))

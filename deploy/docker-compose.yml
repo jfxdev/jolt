@@ -69,7 +69,8 @@ services:
       # Optional single sign-on; see docs/OIDC.md. Empty issuer disables it.
       CONTROL_TOWER_OIDC_ISSUER_URL: ${CONTROL_TOWER_OIDC_ISSUER_URL:-}
       CONTROL_TOWER_OIDC_CLIENT_ID: ${CONTROL_TOWER_OIDC_CLIENT_ID:-}
-      # Mount the client secret read-only and point this at its container path.
+      # Mount the client secret read-only with a docker-compose.override.yml
+      # (see docs/OIDC.md) and point this at its container path.
       CONTROL_TOWER_OIDC_CLIENT_SECRET_FILE: ${CONTROL_TOWER_OIDC_CLIENT_SECRET_FILE:-}
       CONTROL_TOWER_OIDC_DISPLAY_NAME: ${CONTROL_TOWER_OIDC_DISPLAY_NAME:-}
       CONTROL_TOWER_OIDC_SCOPES: ${CONTROL_TOWER_OIDC_SCOPES:-}

@@ -73,7 +73,11 @@ chmod 600 secrets/*
 ```
 
 Para SSO ([OIDC.md](OIDC.md)), salve o client secret do provedor em
-`secrets/` e aponte `CONTROL_TOWER_OIDC_CLIENT_SECRET_FILE` para ele.
+`secrets/oidc_client_secret`, monte-o em `/run/secrets/oidc_client_secret`
+com um `docker-compose.override.yml` e defina
+`CONTROL_TOWER_OIDC_CLIENT_SECRET_FILE=/run/secrets/oidc_client_secret`; o
+passo a passo está em [OIDC.md](OIDC.md#client-secret-no-deploy-de-produção).
+Um secret configurado e não montado impede a inicialização.
 
 Todos os secrets devem ser legíveis pelo `PUID` selecionado, inclusive no node
 remoto. Se criá-los como root com `umask 077`, ajuste o owner sem abrir as
