@@ -49,25 +49,18 @@ obrigatório. `CONTROL_TOWER_ADMIN_PASSWORD` continua obrigatório.
 
 ### Client secret no deploy de produção
 
-Com `deploy/docker-compose.yml`, o arquivo do secret precisa ser montado no
-container. Crie `deploy/docker-compose.override.yml`, que o Compose carrega
-automaticamente:
-
-```yaml
-services:
-  jolt-control:
-    volumes:
-      - ./secrets/oidc_client_secret:/run/secrets/oidc_client_secret:ro
-```
-
-e defina no `.env`:
+`deploy/docker-compose.yml` monta o diretório `secrets/oidc` em
+`/run/secrets/oidc`, somente leitura. Salve o secret em
+`secrets/oidc/client_secret` (modo 600, dono `PUID:PGID`) e defina no `.env`:
 
 ```sh
-CONTROL_TOWER_OIDC_CLIENT_SECRET_FILE=/run/secrets/oidc_client_secret
+CONTROL_TOWER_OIDC_CLIENT_SECRET_FILE=/run/secrets/oidc/client_secret
 ```
 
-Se o arquivo apontado não puder ser lido, o Control Tower não inicia, nem mesmo
-para login por senha. Sem `CONTROL_TOWER_OIDC_ISSUER_URL`, nada disso é lido.
+Os comandos de [PRODUCTION.md](PRODUCTION.md) não mudam. Se o arquivo apontado
+não puder ser lido, o Control Tower não inicia, nem mesmo para login por senha.
+Sem `CONTROL_TOWER_OIDC_ISSUER_URL`, nada disso é lido e o diretório pode
+ficar vazio.
 
 O provedor é descoberto (`/.well-known/openid-configuration`) no primeiro login,
 não na inicialização: o Control Tower sobe mesmo com o provedor fora, e o botão
@@ -114,7 +107,7 @@ de SSO responde "provedor indisponível" até ele voltar.
 CONTROL_TOWER_PUBLIC_BASE_URL=https://jolt.example.com
 CONTROL_TOWER_OIDC_ISSUER_URL=https://id.example.com
 CONTROL_TOWER_OIDC_CLIENT_ID=<client id>
-CONTROL_TOWER_OIDC_CLIENT_SECRET_FILE=/run/secrets/oidc_client_secret
+CONTROL_TOWER_OIDC_CLIENT_SECRET_FILE=/run/secrets/oidc/client_secret
 CONTROL_TOWER_OIDC_DISPLAY_NAME="Pocket ID"
 CONTROL_TOWER_OIDC_ADMIN_GROUPS=jolt-admins
 CONTROL_TOWER_OIDC_OPERATOR_GROUPS=jolt-users
@@ -150,7 +143,7 @@ identity_providers:
 ```sh
 CONTROL_TOWER_OIDC_ISSUER_URL=https://auth.example.com
 CONTROL_TOWER_OIDC_CLIENT_ID=jolt
-CONTROL_TOWER_OIDC_CLIENT_SECRET_FILE=/run/secrets/oidc_client_secret
+CONTROL_TOWER_OIDC_CLIENT_SECRET_FILE=/run/secrets/oidc/client_secret
 CONTROL_TOWER_OIDC_DISPLAY_NAME=Authelia
 CONTROL_TOWER_OIDC_ADMIN_GROUPS=admins
 ```

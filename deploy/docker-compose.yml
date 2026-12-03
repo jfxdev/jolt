@@ -69,8 +69,8 @@ services:
       # Optional single sign-on; see docs/OIDC.md. Empty issuer disables it.
       CONTROL_TOWER_OIDC_ISSUER_URL: ${CONTROL_TOWER_OIDC_ISSUER_URL:-}
       CONTROL_TOWER_OIDC_CLIENT_ID: ${CONTROL_TOWER_OIDC_CLIENT_ID:-}
-      # Mount the client secret read-only with a docker-compose.override.yml
-      # (see docs/OIDC.md) and point this at its container path.
+      # Put the client secret in secrets/oidc/client_secret and set this to
+      # /run/secrets/oidc/client_secret (see docs/OIDC.md).
       CONTROL_TOWER_OIDC_CLIENT_SECRET_FILE: ${CONTROL_TOWER_OIDC_CLIENT_SECRET_FILE:-}
       CONTROL_TOWER_OIDC_DISPLAY_NAME: ${CONTROL_TOWER_OIDC_DISPLAY_NAME:-}
       CONTROL_TOWER_OIDC_SCOPES: ${CONTROL_TOWER_OIDC_SCOPES:-}
@@ -89,6 +89,8 @@ services:
       - ./secrets/control_admin_password:/run/secrets/control_admin_password:ro
       - ./secrets/control_db_key:/run/secrets/control_db_key:ro
       - ./secrets/control_metrics_token:/run/secrets/control_metrics_token:ro
+      # A directory, so deployments without single sign-on need no file here.
+      - ./secrets/oidc:/run/secrets/oidc:ro
     read_only: true
     tmpfs:
       - /tmp:size=64m,mode=1777

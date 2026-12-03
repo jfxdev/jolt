@@ -39,7 +39,7 @@ cd jolt
 git checkout YYYY-MM-DD
 cd deploy
 cp .env.example .env
-install -d -m 700 secrets /srv/jolt/files /srv/jolt/backups
+install -d -m 700 secrets secrets/oidc /srv/jolt/files /srv/jolt/backups
 ```
 
 Edite `.env`:
@@ -73,11 +73,10 @@ chmod 600 secrets/*
 ```
 
 Para SSO ([OIDC.md](OIDC.md)), salve o client secret do provedor em
-`secrets/oidc_client_secret`, monte-o em `/run/secrets/oidc_client_secret`
-com um `docker-compose.override.yml` e defina
-`CONTROL_TOWER_OIDC_CLIENT_SECRET_FILE=/run/secrets/oidc_client_secret`; o
-passo a passo está em [OIDC.md](OIDC.md#client-secret-no-deploy-de-produção).
-Um secret configurado e não montado impede a inicialização.
+`secrets/oidc/client_secret` (já montado em `/run/secrets/oidc`) e defina
+`CONTROL_TOWER_OIDC_CLIENT_SECRET_FILE=/run/secrets/oidc/client_secret`.
+Um secret configurado e ilegível impede a inicialização. Sem SSO, deixe
+`secrets/oidc` vazio.
 
 Todos os secrets devem ser legíveis pelo `PUID` selecionado, inclusive no node
 remoto. Se criá-los como root com `umask 077`, ajuste o owner sem abrir as

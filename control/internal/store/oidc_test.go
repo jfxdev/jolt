@@ -117,6 +117,61 @@ func TestProvisionOIDCUserLeavesRolesHeldByHand(t *testing.T) {
 	}
 }
 
+func TestProvisionOIDCUserKeepsRoleReassignedByHand(t *testing.T) {
+	ctx := context.Background()
+	storage := openOIDCTestStore(t)
+	now := time.Now().UTC()
+	if err := storage.CreateRole(ctx, Role{ID: "role_media", Name: "media", CreatedAt: now, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	identity := OIDCIdentity{Issuer: "https://id.example.com", Subject: "sub", Username: "erin", Role: "operator", RoleIDs: []string{"role_media"}}
+	user, _, err := storage.ProvisionOIDCUser(ctx, identity, "usr_erin", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An administrator removes the provider's role and later gives it back.
+	if err := storage.SetUserRoles(ctx, user.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := storage.SetUserRoles(ctx, user.ID, []string{"role_media"}); err != nil {
+		t.Fatal(err)
+	}
+	identity.RoleIDs = nil
+	if _, _, err := storage.ProvisionOIDCUser(ctx, identity, "", now); err != nil {
+		t.Fatal(err)
+	}
+	if roles, _ := storage.UserRoleIDs(ctx, user.ID); !slices.Equal(roles, []string{"role_media"}) {
+		t.Fatalf("role reassigned by hand removed: %v", roles)
+	}
+}
+
+func TestProvisionOIDCUserKeepsGrantWhenRolesAreSavedUnchanged(t *testing.T) {
+	ctx := context.Background()
+	storage := openOIDCTestStore(t)
+	now := time.Now().UTC()
+	for _, id := range []string{"role_media", "role_manual"} {
+		if err := storage.CreateRole(ctx, Role{ID: id, Name: id, CreatedAt: now, UpdatedAt: now}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	identity := OIDCIdentity{Issuer: "https://id.example.com", Subject: "sub", Username: "frank", Role: "operator", RoleIDs: []string{"role_media"}}
+	user, _, err := storage.ProvisionOIDCUser(ctx, identity, "usr_frank", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Saving the roles again keeps role_media as the provider's.
+	if err := storage.SetUserRoles(ctx, user.ID, []string{"role_media", "role_manual"}); err != nil {
+		t.Fatal(err)
+	}
+	identity.RoleIDs = nil
+	if _, _, err := storage.ProvisionOIDCUser(ctx, identity, "", now); err != nil {
+		t.Fatal(err)
+	}
+	if roles, _ := storage.UserRoleIDs(ctx, user.ID); !slices.Equal(roles, []string{"role_manual"}) {
+		t.Fatalf("roles = %v", roles)
+	}
+}
+
 func TestProvisionOIDCUserNeverLinksByName(t *testing.T) {
 	ctx := context.Background()
 	storage := openOIDCTestStore(t)

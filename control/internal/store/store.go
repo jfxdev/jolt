@@ -1531,6 +1531,11 @@ func (s *Store) SetUserRoles(ctx context.Context, userID string, roleIDs []strin
 			return err
 		}
 	}
+	// A role removed by hand loses its provider grant, so assigning it again
+	// by hand makes it a manual role that a later login leaves alone.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM oidc_role_grants WHERE user_id=? AND role_id NOT IN (SELECT role_id FROM user_roles WHERE user_id=?)`, userID, userID); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -1729,6 +1734,9 @@ id,username,password_hash,role,enabled,created_at,updated_at) VALUES(?,?,?,?,1,?
 			passwordHash, now.Format(time.RFC3339Nano), user.ID)
 		if err == nil {
 			_, err = tx.ExecContext(ctx, `DELETE FROM user_identities WHERE user_id=?`, user.ID)
+		}
+		if err == nil {
+			_, err = tx.ExecContext(ctx, `DELETE FROM oidc_role_grants WHERE user_id=?`, user.ID)
 		}
 	}
 	if err != nil {
