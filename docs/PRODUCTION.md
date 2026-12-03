@@ -69,11 +69,14 @@ openssl rand -base64 32 > secrets/control_tower_token
 openssl rand -base64 32 > secrets/node_state_key
 openssl rand -base64 32 > secrets/control_metrics_token
 openssl rand -base64 32 > secrets/node_metrics_token
-chmod 600 secrets/*
+# Files 600, directories 700: a directory without x hides the files in it.
+find secrets -type f -exec chmod 600 {} +
+find secrets -type d -exec chmod 700 {} +
 ```
 
 Para SSO ([OIDC.md](OIDC.md)), salve o client secret do provedor em
-`secrets/oidc/client_secret` (já montado em `/run/secrets/oidc`) e defina
+`secrets/oidc/client_secret` (já montado em `/run/secrets/oidc`) antes dos
+comandos acima, ou repita-os depois, e defina
 `CONTROL_TOWER_OIDC_CLIENT_SECRET_FILE=/run/secrets/oidc/client_secret`.
 Um secret configurado e ilegível impede a inicialização. Sem SSO, deixe
 `secrets/oidc` vazio.
@@ -81,8 +84,9 @@ Um secret configurado e ilegível impede a inicialização. Sem SSO, deixe
 Todos os secrets devem ser legíveis pelo `PUID` selecionado, inclusive no node
 remoto. Se criá-los como root com `umask 077`, ajuste o owner sem abrir as
 permissões: com os padrões `PUID=1000` e `PGID=1000`, use
-`sudo chown 1000:1000 secrets/*`; substitua esses números quando personalizar o
-usuário de runtime. O `chmod 600` deve ser preservado.
+`sudo chown -R 1000:1000 secrets`, que também alcança `secrets/oidc` e o
+arquivo dentro dele; substitua esses números quando personalizar o usuário de
+runtime. Preserve `600` nos arquivos e `700` nos diretórios.
 
 `control_db_key` e `node_state_key` devem decodificar para 32 bytes. Faça backup
 dessas chaves separadamente dos volumes e dos arquivos Compose. Perdê-las torna o

@@ -51,7 +51,10 @@ obrigatório. `CONTROL_TOWER_ADMIN_PASSWORD` continua obrigatório.
 
 `deploy/docker-compose.yml` monta o diretório `secrets/oidc` em
 `/run/secrets/oidc`, somente leitura. Salve o secret em
-`secrets/oidc/client_secret` (modo 600, dono `PUID:PGID`) e defina no `.env`:
+`secrets/oidc/client_secret` com o arquivo em modo 600, o diretório
+`secrets/oidc` em modo 700 e ambos com dono `PUID:PGID` (por exemplo
+`sudo chown -R 1000:1000 secrets`). Um `chmod 600` no diretório o torna
+impossível de atravessar e o secret fica ilegível. Defina no `.env`:
 
 ```sh
 CONTROL_TOWER_OIDC_CLIENT_SECRET_FILE=/run/secrets/oidc/client_secret
