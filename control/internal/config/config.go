@@ -71,6 +71,10 @@ type Config struct {
 	TypedPolicies             bool
 	Approvals                 bool
 	ApprovalWebhookURL        string
+	TransferSchedules         bool
+	UploadRequests            bool
+	OperationsWebhookURL      string
+	OperationsWebhookSecret   string `json:"-"`
 	SignedUploads             bool
 	AuditRetentionDays        int
 	AuditHashChain            bool
@@ -96,6 +100,8 @@ func Load() (Config, error) {
 		AuditRetentionDays:     intValue("CONTROL_TOWER_AUDIT_RETENTION_DAYS", 0),
 		AuditHashChain:         boolValue("CONTROL_TOWER_AUDIT_HASH_CHAIN", false),
 		AuditSearchQuery:       boolValue("CONTROL_TOWER_AUDIT_SEARCH_QUERY", false),
+		TransferSchedules:      boolValue("CONTROL_TOWER_TRANSFER_SCHEDULES", false),
+		UploadRequests:         boolValue("CONTROL_TOWER_UPLOAD_REQUESTS", false),
 		Address:                value("CONTROL_TOWER_ADDRESS", ":8090"),
 		DataDir:                value("CONTROL_TOWER_DATA_DIR", "./.jolt-control"),
 		StaticDir:              value("CONTROL_TOWER_STATIC_DIR", "./frontend/dist"),
@@ -175,6 +181,20 @@ func Load() (Config, error) {
 	}
 	if cfg.SignedLocalJobs && !(managed || len(cfg.AuthorizationSigningKey) == ed25519.PrivateKeySize) {
 		return Config{}, errors.New("CONTROL_TOWER_SIGNED_LOCAL_JOBS requires an authorization signing key")
+	}
+	if cfg.TransferSchedules && !cfg.SignedLocalJobs {
+		return Config{}, errors.New("CONTROL_TOWER_TRANSFER_SCHEDULES requires CONTROL_TOWER_SIGNED_LOCAL_JOBS")
+	}
+	if raw := strings.TrimSpace(os.Getenv("CONTROL_TOWER_OPERATIONS_WEBHOOK_URL")); raw != "" {
+		endpoint, parseErr := url.Parse(raw)
+		if parseErr != nil || endpoint.Scheme != "https" || endpoint.Hostname() == "" || endpoint.User != nil || endpoint.Fragment != "" {
+			return Config{}, errors.New("CONTROL_TOWER_OPERATIONS_WEBHOOK_URL must be an HTTPS URL without credentials")
+		}
+		cfg.OperationsWebhookSecret, err = SecretValue("CONTROL_TOWER_OPERATIONS_WEBHOOK_SECRET")
+		if err != nil || len(cfg.OperationsWebhookSecret) < 32 {
+			return Config{}, errors.New("CONTROL_TOWER_OPERATIONS_WEBHOOK_SECRET must contain at least 32 bytes")
+		}
+		cfg.OperationsWebhookURL = raw
 	}
 	if raw := strings.TrimSpace(os.Getenv("CONTROL_TOWER_TYPED_POLICIES")); raw != "" {
 		cfg.TypedPolicies, err = strconv.ParseBool(raw)

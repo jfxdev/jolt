@@ -383,6 +383,67 @@ CREATE TABLE IF NOT EXISTS audit_chain_checkpoints (
 CREATE TABLE IF NOT EXISTS metadata (
  key TEXT PRIMARY KEY, value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS folder_shortcuts (
+ user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+ mount_id TEXT NOT NULL, path TEXT NOT NULL, label TEXT NOT NULL DEFAULT '',
+ visited_at TEXT,
+ PRIMARY KEY(user_id,node_id,mount_id,path)
+);
+CREATE TABLE IF NOT EXISTS transfer_recipes (
+ id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ label TEXT NOT NULL, destination_node_id TEXT NOT NULL,
+ request_json TEXT NOT NULL, created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_transfer_recipes_user ON transfer_recipes(user_id,created_at DESC);
+CREATE TABLE IF NOT EXISTS transfer_schedules (
+ id TEXT PRIMARY KEY, label TEXT NOT NULL, account_id TEXT NOT NULL,
+ credential_id TEXT NOT NULL, destination_node_id TEXT NOT NULL, request_json TEXT NOT NULL,
+ cron TEXT NOT NULL, timezone TEXT NOT NULL, windows_json TEXT NOT NULL,
+ enabled INTEGER NOT NULL, next_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS transfer_schedule_runs (
+ id TEXT PRIMARY KEY, schedule_id TEXT NOT NULL REFERENCES transfer_schedules(id),
+ scheduled_at INTEGER NOT NULL, state TEXT NOT NULL, job_id TEXT NOT NULL DEFAULT '',
+ pending_id TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL,
+ UNIQUE(schedule_id,scheduled_at)
+);
+CREATE INDEX IF NOT EXISTS idx_transfer_schedule_runs_active ON transfer_schedule_runs(state,updated_at);
+CREATE TABLE IF NOT EXISTS upload_requests (
+ id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, owner_id TEXT NOT NULL,
+ node_id TEXT NOT NULL, mount_id TEXT NOT NULL, path TEXT NOT NULL, label TEXT NOT NULL,
+ review INTEGER NOT NULL, max_bytes INTEGER NOT NULL, max_files INTEGER NOT NULL,
+ expires_at INTEGER NOT NULL, revoked_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS upload_request_batches (
+ id TEXT PRIMARY KEY, request_id TEXT NOT NULL REFERENCES upload_requests(id),
+ key_hash TEXT NOT NULL, state TEXT NOT NULL, created_at INTEGER NOT NULL,
+ UNIQUE(request_id,key_hash)
+);
+CREATE TABLE IF NOT EXISTS upload_request_files (
+ id TEXT PRIMARY KEY, batch_id TEXT NOT NULL REFERENCES upload_request_batches(id),
+ name TEXT NOT NULL, size INTEGER NOT NULL, state TEXT NOT NULL,
+ checksum TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '',
+ cleaned INTEGER NOT NULL DEFAULT 0, UNIQUE(batch_id,name)
+);
+CREATE INDEX IF NOT EXISTS idx_upload_request_files_batch ON upload_request_files(batch_id);
+CREATE TABLE IF NOT EXISTS job_observations (
+ node_id TEXT NOT NULL, job_id TEXT NOT NULL, state TEXT NOT NULL,
+ bytes INTEGER NOT NULL, files INTEGER NOT NULL, attempt INTEGER NOT NULL,
+ progress_at INTEGER NOT NULL, seen_at INTEGER NOT NULL, PRIMARY KEY(node_id,job_id)
+);
+CREATE TABLE IF NOT EXISTS operation_alerts (
+ id TEXT PRIMARY KEY, event TEXT NOT NULL, node_id TEXT NOT NULL DEFAULT '',
+ job_id TEXT NOT NULL DEFAULT '', resource_id TEXT NOT NULL DEFAULT '',
+ created_at INTEGER NOT NULL, delivery_state TEXT NOT NULL,
+ attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_operation_alerts_delivery ON operation_alerts(delivery_state,next_attempt_at);
+CREATE TABLE IF NOT EXISTS operation_alert_reads (
+ user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ alert_id TEXT NOT NULL REFERENCES operation_alerts(id) ON DELETE CASCADE,
+ PRIMARY KEY(user_id,alert_id)
+);
 CREATE TABLE IF NOT EXISTS shares (
  id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, node_id TEXT NOT NULL,
  mount_id TEXT NOT NULL, path TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL,

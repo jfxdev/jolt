@@ -9,11 +9,16 @@ import { WorkspaceLayout } from "@/components/layout/WorkspaceLayout";
 import LoginPage from "@/pages/LoginPage";
 import NetworkOverviewPage from "@/pages/NetworkOverviewPage";
 import RelationshipsPage from "@/pages/RelationshipsPage";
+import OperationAlertsPage from "@/pages/OperationAlertsPage";
+import NetworkSearchPage from "@/pages/NetworkSearchPage";
+import RecipesPage from "@/pages/RecipesPage";
 import JobsPage from "@/pages/JobsPage";
 import NodeWorkspacePage from "@/pages/NodeWorkspacePage";
 import FileBrowserPage from "@/pages/FileBrowserPage";
 import AccessPage from "@/pages/AccessPage";
 import IdentityPage from "@/pages/IdentityPage";
+import PublicUploadRequestPage from "@/pages/PublicUploadRequestPage";
+import UploadRequestsPage from "@/pages/UploadRequestsPage";
 import PublicSharePage from "@/pages/PublicSharePage";
 
 function Splash() {
@@ -39,11 +44,16 @@ function Gate() {
       <Route path="/login" element={<LoginRoute />} />
       {/* Share links are public: they must render without a session and must
           not be caught by the authenticated gate below. */}
+      <Route path="/receive" element={<PublicUploadRequestPage />} />
       <Route path="/s/:token" element={<PublicSharePage />} />
       <Route element={<ProtectedRoute />}>
         <Route element={<AppShell />}>
           <Route index element={<NetworkOverviewPage />} />
           <Route path="relationships" element={<RelationshipsPage />} />
+          <Route path="alerts" element={<OperationAlertsPage />} />
+          <Route path="search" element={<NetworkSearchPage />} />
+          <Route path="upload-requests" element={<UploadRequestsPage />} />
+          <Route path="recipes" element={<RecipesPage />} />
           <Route path="jobs" element={<JobsPage />} />
           <Route path="access" element={<AccessPage />} />
           <Route path="identity" element={<IdentityPage />} />

@@ -1,7 +1,7 @@
 import { Link } from "react-router-dom";
 import { useNetworkDiagnostics } from "@/hooks/useNetworkDiagnostics";
 import { peersNeedingAttention } from "@/lib/trust";
-import { formatDate } from "@/lib/format";
+import { formatBytes, formatDate } from "@/lib/format";
 import { summarizeNetworkJobs } from "@/lib/network-summary";
 import { useState } from "react";
 import { Plus } from "lucide-react";
@@ -75,6 +75,33 @@ export default function NetworkOverviewPage() {
           {error}
         </p>
       )}
+      <section aria-label="Pendências da rede" className="grid gap-2">
+        {nodes.flatMap((node) => {
+          const nodeURL = `/nodes/${encodeURIComponent(node.node_id)}`;
+          const data = diagnostics[node.node_id];
+          const entries = [];
+          if (node.state === "offline" || node.state === "untrusted") {
+            entries.push(<Link key={node.node_id} to={nodeURL} className="rounded-md border px-3 py-2 text-sm text-warning hover:bg-muted">{node.name} · {node.state === "offline" ? "Node offline" : "Credencial recusada"}</Link>);
+          }
+          for (const mount of data?.mounts.value || []) {
+            const out = !mount.enabled || mount.state === "unavailable" || mount.state === "degraded";
+            const low = mount.mode === "read_write" && mount.free_bytes != null && mount.min_free_bytes != null && mount.free_bytes < mount.min_free_bytes;
+            if (!out && !low) continue;
+            entries.push(<Link key={`${node.node_id}/${mount.mount_id}`} to={`${nodeURL}/mounts/${encodeURIComponent(mount.mount_id)}`}
+              className="rounded-md border px-3 py-2 text-sm text-warning hover:bg-muted">
+              {node.name} / {mount.name} · {out ? "Mount indisponível ou degradado" : `Espaço abaixo da margem · ${formatBytes(mount.free_bytes || 0)} livres`}
+              {data?.mounts.error && data.mounts.observedAt && ` · Última coleta ${formatDate(data.mounts.observedAt)}`}
+            </Link>);
+          }
+          if ((data?.jobs.value?.counts.waiting_user_decision || 0) > 0) {
+            entries.push(<Link key={`${node.node_id}/jobs`} to={`/jobs?${new URLSearchParams({ node: node.node_id, state: "waiting_user_decision" })}`}
+              className="rounded-md border px-3 py-2 text-sm text-warning hover:bg-muted">{node.name} · Jobs aguardando decisão</Link>);
+          }
+          return entries;
+        })}
+        {hasPermission("control-tower/approvals", "list") &&
+          <Link className="w-fit text-sm text-primary hover:underline" to="/access?tab=approvals">Ver pedidos de aprovação</Link>}
+      </section>
       <section
         className="grid gap-4 md:grid-cols-2"
         aria-label="Diagnóstico dos nodes"

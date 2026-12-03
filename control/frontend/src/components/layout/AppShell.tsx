@@ -1,11 +1,15 @@
 import type { CSSProperties } from "react";
 import { Outlet } from "react-router-dom";
+import { FeaturesProvider } from "@/context/FeaturesContext";
+import { FolderShortcutsProvider } from "@/context/FolderShortcutsContext";
 import { AppSidebar } from "./AppSidebar";
 import { SiteHeader } from "./SiteHeader";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 
 export function AppShell() {
   return (
+    <FeaturesProvider>
+    <FolderShortcutsProvider>
     <SidebarProvider
       style={{ "--sidebar-width": "17rem" } as CSSProperties}
     >
@@ -17,5 +21,7 @@ export function AppShell() {
         </div>
       </SidebarInset>
     </SidebarProvider>
+    </FolderShortcutsProvider>
+    </FeaturesProvider>
   );
 }

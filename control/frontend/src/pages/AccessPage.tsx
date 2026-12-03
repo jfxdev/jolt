@@ -1,3 +1,4 @@
+import { useSearchParams } from "react-router-dom";
 import { useState } from "react";
 import { usePermissions } from "@/context/PermissionsContext";
 import { AccessGroupsDialog } from "@/components/admin/AccessGroupsDialog";
@@ -19,7 +20,8 @@ type AccessTab = "policies" | "effective" | "approvals" | "roles" | "groups" | "
 
 export default function AccessPage() {
   const { hasPermission } = usePermissions();
-  const [activeTab, setActiveTab] = useState<AccessTab | null>(null);
+  const [query] = useSearchParams();
+  const [activeTab, setActiveTab] = useState<AccessTab | null>(query.get("tab") as AccessTab | null);
   const canManagePolicies = hasPermission("control-tower/policies", "sudo");
   const canSeeApprovals = hasPermission("control-tower/approvals", "list");
   const canManageRoles = hasPermission("control-tower/roles", "sudo");

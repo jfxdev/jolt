@@ -72,7 +72,7 @@ export function useNetworkDiagnostics() {
               "mounts",
               "list",
               async (signal: AbortSignal) =>
-                (await api.mounts(node.node_id, signal)).items || [],
+                (await api.mounts(node.node_id, signal, true)).items || [],
             ],
             [
               "trust",

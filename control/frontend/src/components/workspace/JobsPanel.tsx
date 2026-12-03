@@ -321,6 +321,8 @@ export function JobsPanel() {
       )}
 
       <ConflictDecisionDialog
+        nodeId={nodeId}
+        onResolved={refreshJobs}
         job={decisionJob}
         onClose={() => setDecisionJob(null)}
       />

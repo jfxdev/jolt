@@ -306,14 +306,20 @@ func (s *Server) keepTransferForApproval(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	destination := fmt.Sprintf("%s:%s/%s", resolved.DestinationNode.ID, request.Destination.MountID, request.Destination.Path)
+	runID, scheduled := r.Context().Value(scheduleRunKey{}).(string)
 	summary, _ := json.Marshal(map[string]any{
-		"operation": request.Operation, "mount_id": request.Source.MountID, "source_node": request.Source.NodeID,
+		"scheduled": scheduled, "operation": request.Operation, "mount_id": request.Source.MountID, "source_node": request.Source.NodeID,
 		"paths": request.Source.Paths, "destination": destination, "files": counts.Files, "bytes": counts.Bytes,
 	})
-	op, existing, err := s.store.CreatePendingOperation(r.Context(), store.PendingOperation{
+	pending := store.PendingOperation{
 		Kind: store.PendingKindTransfer, RequesterType: currentActorType(r), RequesterID: currentUser(r).ID, Method: http.MethodPost,
 		NodeID: resolved.DestinationNode.ID, Resource: "transfers", Body: body, Summary: summary, Requirements: collector.requirements,
-	}, maxPendingPerIdentity, time.Now())
+	}
+	if scheduled {
+		pending.RawQuery = "schedule_run=" + runID
+		pending.CredentialID, _ = r.Context().Value(credentialKey).(string)
+	}
+	op, existing, err := s.store.CreatePendingOperation(r.Context(), pending, maxPendingPerIdentity, time.Now())
 	if errors.Is(err, store.ErrPendingTooMany) {
 		writeError(w, r, http.StatusTooManyRequests, "too_many_pending_operations", "Há pedidos demais aguardando aprovação. Espere uma decisão antes de pedir outro.")
 		return
@@ -381,6 +387,9 @@ func (s *Server) syntheticRequest(r *http.Request, method, target string, body [
 // same counts the requester was shown, and creates it with the approver's own
 // move confirmation when it is a move.
 func (s *Server) executeTransferApproval(r *http.Request, op store.PendingOperation) (int, string) {
+	if runID, scheduled := strings.CutPrefix(op.RawQuery, "schedule_run="); scheduled {
+		return s.executeScheduledApproval(r, op, runID)
+	}
 	writer := &captureWriter{header: make(http.Header)}
 	finish := func() (int, string) {
 		if writer.status == 0 {
@@ -453,6 +462,9 @@ func describeTreeChange(before, after planCounts) string {
 // notification only: it carries no paths, body or credentials, and a failure
 // changes nothing.
 func (s *Server) notifyApproval(op store.PendingOperation, operation, mountID string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	s.recordOperationAlert(ctx, "approval_pending", op.NodeID, "", op.ID, op.ID, time.Now())
 	if s.config.ApprovalWebhookURL == "" {
 		return
 	}

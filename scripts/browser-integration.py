@@ -61,7 +61,7 @@ def wait_ready(base):
     raise AssertionError(f"Container did not become ready: {base}")
 
 
-def node_configuration(name, alias, peer_id="", direction=""):
+def node_configuration(name, alias, peer_id="", direction="", signing_key=""):
     grants = "transfer_grants: []\n"
     if peer_id:
         sending = direction == "send"
@@ -77,6 +77,7 @@ def node_configuration(name, alias, peer_id="", direction=""):
     visible_to_peer: true
     enabled: true
 """
+    authorization = f'authorization_public_keys:\n  - id: integration\n    key: "{signing_key}"\n' if signing_key else ""
     return f"""version: 1
 node_name: {name}
 api_address: ":8080"
@@ -94,7 +95,7 @@ mounts:
     mode: read_write
     published: true
     enabled: true
-{grants}"""
+{authorization}{grants}"""
 
 
 class HTTPSProxy:
@@ -122,20 +123,26 @@ class HTTPSProxy:
                 headers = {key: value for key, value in self.headers.items() if key.lower() not in excluded}
                 headers["X-Forwarded-Proto"] = "https"
                 connection = http.client.HTTPConnection(target_host, target_port, timeout=120)
+                event_stream = False
                 try:
                     connection.request(self.command, self.path, body=body, headers=headers)
                     response = connection.getresponse()
+                    event_stream = response.getheader("Content-Type", "").startswith("text/event-stream")
                     self.send_response(response.status, response.reason)
                     for key, value in response.getheaders():
                         if key.lower() not in excluded and key.lower() != "content-length":
                             self.send_header(key, value)
                     self.send_header("Connection", "close")
                     self.end_headers()
-                    while chunk := response.read(64 * 1024):
+                    read = response.read1 if event_stream else response.read
+                    while chunk := read(64 * 1024):
                         self.wfile.write(chunk)
                         self.wfile.flush()
                 except (BrokenPipeError, ConnectionResetError):
                     pass
+                except http.client.IncompleteRead:
+                    if not event_stream:
+                        raise
                 finally:
                     self.close_connection = True
                     connection.close()
@@ -167,6 +174,7 @@ def main():
     parser.add_argument("--node-image", default="jolt-node:smoke")
     parser.add_argument("--control-image", default="jolt-control:smoke")
     parser.add_argument("--expected-version")
+    parser.add_argument("--operations", action="store_true", help="exercise scheduled copy and external file receipt with signed jobs")
     args = parser.parse_args()
 
     network = "jolt-browser-" + secrets.token_hex(8)
@@ -194,8 +202,24 @@ def main():
         path.write_text(value + "\n")
         path.chmod(0o444)
     configs = {"a": root / "node-a.yaml", "b": root / "node-b.yaml"}
+    signing_key = ""
+    operations_args = []
+    if args.operations:
+        private_key = secrets_dir / "authorization.pem"
+        subprocess.run(["openssl", "genpkey", "-algorithm", "ED25519", "-out", str(private_key)], check=True, timeout=30)
+        private_key.chmod(0o444)
+        public_der = subprocess.check_output(["openssl", "pkey", "-in", str(private_key), "-pubout", "-outform", "DER"], timeout=30)
+        signing_key = base64.b64encode(public_der[-32:]).decode()
+        operations_args = [
+            "--env", "CONTROL_TOWER_TRANSFER_SCHEDULES=true",
+            "--env", "CONTROL_TOWER_UPLOAD_REQUESTS=true",
+            "--env", "CONTROL_TOWER_SIGNED_LOCAL_JOBS=true",
+            "--env", "CONTROL_TOWER_AUTHORIZATION_SIGNING_KEY_ID=integration",
+            "--env", "CONTROL_TOWER_AUTHORIZATION_SIGNING_KEY_FILE=/run/secrets/authorization.pem",
+            "--mount", f"type=bind,src={private_key},dst=/run/secrets/authorization.pem,readonly",
+        ]
     for suffix, config in configs.items():
-        config.write_text(node_configuration(f"node-{suffix}", f"node-{suffix}"))
+        config.write_text(node_configuration(f"node-{suffix}", f"node-{suffix}", signing_key=signing_key))
 
     try:
         docker("network", "create", network)
@@ -243,7 +267,7 @@ def main():
             "--mount", f"type=bind,src={secrets_dir / 'admin-password'},dst=/run/secrets/admin-password,readonly",
             "--mount", f"type=bind,src={secrets_dir / 'control-db-key'},dst=/run/secrets/control-db-key,readonly",
             "--mount", f"type=bind,src={secrets_dir / 'empty'},dst=/run/secrets/empty,readonly",
-            args.control_image,
+            *operations_args, args.control_image,
         )
         control_http = "http://" + docker("port", control_name, "8090/tcp").splitlines()[0]
         wait_ready(control_http)
@@ -275,8 +299,8 @@ def main():
         if not connection["trust_established"]:
             raise AssertionError("Node pairing did not establish bilateral mTLS trust")
 
-        configs["a"].write_text(node_configuration("node-a", "node-a", node_ids["b"], "send"))
-        configs["b"].write_text(node_configuration("node-b", "node-b", node_ids["a"], "receive"))
+        configs["a"].write_text(node_configuration("node-a", "node-a", node_ids["b"], "send", signing_key))
+        configs["b"].write_text(node_configuration("node-b", "node-b", node_ids["a"], "receive", signing_key))
         for suffix in ("a", "b"):
             name = f"{network}-node-{suffix}"
             docker("restart", name)
@@ -298,8 +322,12 @@ def main():
             "JOLT_INTEGRATION_NODE_A_TOKEN": tokens["a"],
             "JOLT_INTEGRATION_NODE_B_TOKEN": tokens["b"],
         })
+        command = ["npm", "run", "test:e2e:integration"]
+        if args.operations:
+            environment["JOLT_INTEGRATION_OPERATIONS"] = "true"
+            command += ["--", "operations.spec.ts"]
         subprocess.run(
-            ["npm", "run", "test:e2e:integration"],
+            command,
             cwd=Path(__file__).resolve().parent.parent / "control" / "frontend",
             env=environment, check=True, timeout=900,
         )

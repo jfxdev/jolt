@@ -96,3 +96,17 @@ func (w *uploadWriter) Write(data []byte) (int, error) {
 	}
 	return n, err
 }
+
+func (s *Service) MountAvailableSpace(ctx context.Context, mountID string) (int64, int64, error) {
+	_, root, err := s.resolve(ctx, mountID, "", false)
+	if err != nil {
+		return 0, 0, err
+	}
+	file, err := safeOpen(root)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer file.Close()
+	available, err := freeBytes(file)
+	return available, s.uploadMinFreeBytes, err
+}

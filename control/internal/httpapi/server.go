@@ -55,6 +55,7 @@ type Server struct {
 	agentTokens  map[string]*agentTokenState
 	agentActors  map[string]struct{}
 	rotations    sync.Map
+	ingressLocks [64]sync.Mutex
 	config       config.Config
 	store        *store.Store
 	client       *http.Client
@@ -73,8 +74,8 @@ func New(cfg config.Config, storage *store.Store, logger *slog.Logger) (http.Han
 }
 
 // NewWithBackground also returns the background work the handler needs, to be
-// run until its context ends. It is a no-op unless signed local jobs are
-// enabled, in which case it keeps the running jobs' authorizations renewed.
+// run until its context ends. It observes operations and runs any configured
+// scheduling, cleanup, certificate or authorization renewal workers.
 func NewWithBackground(cfg config.Config, storage *store.Store, logger *slog.Logger) (http.Handler, func(context.Context), error) {
 	tlsConfig, err := nodeTLSConfig(cfg)
 	if err != nil {
@@ -163,6 +164,32 @@ func newServerHandler(cfg config.Config, storage *store.Store, logger *slog.Logg
 	mux.Handle("POST /api/v1/control-tower/auth/logout", s.auth(http.HandlerFunc(s.logout)))
 	mux.Handle("GET /api/v1/control-tower/auth/me", s.auth(http.HandlerFunc(s.me)))
 	mux.Handle("GET /api/v1/control-tower/about", s.auth(http.HandlerFunc(s.about)))
+	mux.Handle("GET /api/v1/control-tower/operation-alerts", s.auth(http.HandlerFunc(s.listOperationAlerts)))
+	mux.Handle("PUT /api/v1/control-tower/operation-alerts/{alertID}/read", s.auth(http.HandlerFunc(s.markOperationAlertRead)))
+	mux.Handle("GET /api/v1/control-tower/folder-shortcuts", s.auth(http.HandlerFunc(s.listFolderShortcuts)))
+	mux.Handle("PUT /api/v1/control-tower/folder-shortcuts", s.auth(http.HandlerFunc(s.putFolderShortcut)))
+	mux.Handle("DELETE /api/v1/control-tower/folder-shortcuts", s.auth(http.HandlerFunc(s.deleteFolderShortcut)))
+	mux.Handle("POST /api/v1/control-tower/file-search", s.auth(http.HandlerFunc(s.searchNetworkFiles)))
+	mux.Handle("POST /api/v1/control-tower/folder-comparison", s.auth(http.HandlerFunc(s.compareFolders)))
+	mux.Handle("GET /api/v1/control-tower/transfer-recipes", s.auth(http.HandlerFunc(s.listTransferRecipes)))
+	mux.Handle("POST /api/v1/control-tower/transfer-recipes", s.auth(http.HandlerFunc(s.createTransferRecipe)))
+	mux.Handle("DELETE /api/v1/control-tower/transfer-recipes/{recipeID}", s.auth(http.HandlerFunc(s.deleteTransferRecipe)))
+	mux.Handle("GET /api/v1/control-tower/transfer-schedules", s.auth(http.HandlerFunc(s.listSchedules)))
+	mux.Handle("POST /api/v1/control-tower/transfer-schedules", s.auth(http.HandlerFunc(s.createSchedule)))
+	mux.Handle("PATCH /api/v1/control-tower/transfer-schedules/{scheduleID}", s.auth(http.HandlerFunc(s.setScheduleEnabled)))
+	mux.Handle("GET /api/v1/control-tower/transfer-schedules/{scheduleID}/runs", s.auth(http.HandlerFunc(s.listScheduleRuns)))
+	mux.Handle("GET /api/v1/control-tower/upload-requests", s.auth(http.HandlerFunc(s.listUploadRequests)))
+	mux.Handle("POST /api/v1/control-tower/upload-requests", s.auth(http.HandlerFunc(s.createUploadRequest)))
+	mux.Handle("DELETE /api/v1/control-tower/upload-requests/{requestID}", s.auth(http.HandlerFunc(s.revokeUploadRequest)))
+	mux.Handle("GET /api/v1/control-tower/upload-requests/{requestID}/batches", s.auth(http.HandlerFunc(s.listUploadBatches)))
+	mux.Handle("POST /api/v1/control-tower/upload-requests/{requestID}/batches/{batchID}", s.auth(http.HandlerFunc(s.reviewUploadBatch)))
+	mux.HandleFunc("GET /api/v1/public/upload-request", s.publicUploadRequest)
+	mux.HandleFunc("POST /api/v1/public/upload-request/batches", s.openUploadBatch)
+	mux.HandleFunc("GET /api/v1/public/upload-request/batches/{batchID}", s.publicUploadBatch)
+	mux.HandleFunc("PUT /api/v1/public/upload-request/batches/{batchID}/files/{fileID}", s.openBatchFile)
+	mux.HandleFunc("PATCH /api/v1/public/upload-request/batches/{batchID}/files/{fileID}", s.appendBatchFile)
+	mux.HandleFunc("GET /api/v1/public/upload-request/batches/{batchID}/files/{fileID}/verification", s.verifyBatchFile)
+	mux.HandleFunc("POST /api/v1/public/upload-request/batches/{batchID}/submit", s.submitUploadBatch)
 	mux.Handle("POST /api/v1/control-tower/auth/permissions", s.auth(http.HandlerFunc(s.permissions)))
 	mux.HandleFunc("POST /api/v1/control-tower/enroll", s.enroll)
 	mux.HandleFunc("GET /api/v1/control-tower/enroll/{enrollmentID}", s.pollEnrollment)
@@ -272,6 +299,13 @@ func newServerHandler(cfg config.Config, storage *store.Store, logger *slog.Logg
 
 // background runs the work that outlives requests until ctx ends.
 func (s *Server) background(ctx context.Context) {
+	go s.runOperationAlerts(ctx)
+	if s.config.TransferSchedules {
+		go s.runTransferSchedules(ctx)
+	}
+	if s.config.UploadRequests {
+		go s.runUploadRequestCleanup(ctx)
+	}
 	if s.config.Authority != nil {
 		go s.runCertificateMetrics(ctx.Done())
 		go s.runManagedSync(ctx.Done())
@@ -425,15 +459,18 @@ type aboutResponse struct {
 }
 
 type aboutFeatures struct {
-	TypedPolicies bool `json:"typed_policies"`
-	Approvals     bool `json:"approvals"`
-	ManagedTLS    bool `json:"managed_tls"`
+	TypedPolicies     bool `json:"typed_policies"`
+	Approvals         bool `json:"approvals"`
+	ManagedTLS        bool `json:"managed_tls"`
+	TransferSchedules bool `json:"transfer_schedules,omitempty"`
+	UploadRequests    bool `json:"upload_requests,omitempty"`
 }
 
 func (s *Server) about(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, aboutResponse{
-		Info:     buildinfo.Current(),
-		Features: aboutFeatures{TypedPolicies: s.config.TypedPolicies, Approvals: s.config.Approvals, ManagedTLS: s.config.Authority != nil},
+		Info: buildinfo.Current(),
+		Features: aboutFeatures{TypedPolicies: s.config.TypedPolicies, Approvals: s.config.Approvals, ManagedTLS: s.config.Authority != nil,
+			TransferSchedules: s.config.TransferSchedules, UploadRequests: s.config.UploadRequests},
 	})
 }
 
@@ -3535,7 +3572,9 @@ func (s *Server) proxyNode(w http.ResponseWriter, r *http.Request) {
 	}
 	response, err := s.client.Do(request)
 	if err != nil {
-		_ = s.store.UpdateNodeState(r.Context(), node.ID, "offline", node.LastSeenAt)
+		if r.Context().Err() == nil {
+			_ = s.store.UpdateNodeState(r.Context(), node.ID, "offline", node.LastSeenAt)
+		}
 		writeError(w, r, http.StatusBadGateway, "node_unavailable", "O node está indisponível.")
 		return
 	}
@@ -3582,7 +3621,7 @@ func (s *Server) proxyNode(w http.ResponseWriter, r *http.Request) {
 		"Accept-Ranges", "Content-Range", "Cache-Control", "X-Accel-Buffering",
 		// Resumable uploads and archives report their state in these headers.
 		"X-Jolt-Upload-Offset", "X-Jolt-Archive-Files", "X-Jolt-Archive-Bytes",
-		"X-Jolt-Archive-Skipped-Symlinks"} {
+		"X-Jolt-Archive-Skipped-Symlinks", "X-Jolt-Folder-Manifest"} {
 		if value := response.Header.Get(header); value != "" {
 			w.Header().Set(header, value)
 		}
@@ -3916,6 +3955,12 @@ func (s *Server) createLogicalTransfer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if collector != nil && len(collector.requirements) > 0 {
+		_, scheduled := r.Context().Value(scheduleRunKey{}).(string)
+		_, approved := r.Context().Value(approvedKey{}).(approvedGrant)
+		if scheduled && approved {
+			writeError(w, r, http.StatusConflict, "approval_scope_changed", "As permissões exigem uma nova aprovação. Aguarde outra ocorrência da agenda.")
+			return
+		}
 		s.keepTransferForApproval(w, r, resolved, collector)
 		return
 	}

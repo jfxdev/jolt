@@ -32,6 +32,10 @@ func registerControlMetrics(registry *metrics.Registry) {
 	registry.Counter("jolt_control_shares_revoked_total", "Public share links revoked.")
 	registry.Counter("jolt_control_share_downloads_total", "Downloads served through share links.")
 	registry.Counter("jolt_control_share_unlock_failures_total", "Wrong passwords on share links.")
+	registry.Counter("jolt_control_transfer_schedule_outcomes_total", "Scheduled copy occurrences by terminal outcome.", "outcome")
+	registry.Counter("jolt_control_operation_webhook_attempts_total", "Webhook deliveries by outcome.", "outcome")
+	registry.Counter("jolt_control_upload_request_batches_total", "Incoming file batches by outcome.", "outcome")
+	registry.Gauge("jolt_control_upload_requests_reserved_bytes", "Declared bytes in incoming files awaiting publication or cleanup.")
 	registry.Gauge("jolt_certificate_expiry_seconds",
 		"Seconds until the soonest active certificate or key of each kind ends (managed TLS only).", "kind")
 	registry.Gauge("jolt_trust_bundle_version", "Version of the trust bundle nodes are told to adopt (managed TLS only).")

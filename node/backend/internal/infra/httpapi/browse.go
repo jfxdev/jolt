@@ -107,6 +107,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	}
 	options := filesystem.SearchOptions{
 		Filter:     signedAccessFilter(r),
+		Manifest:   !agentSearch && r.URL.Query().Get("manifest") == "1",
 		Query:      r.URL.Query().Get("query"),
 		Type:       strings.ToLower(strings.TrimSpace(r.URL.Query().Get("type"))),
 		Extensions: splitList(r.URL.Query().Get("extensions")),
@@ -116,6 +117,11 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 		MaxEntries: s.config.SearchMaxEntries,
 	}
 	timeout := s.config.SearchTimeout
+	if options.Manifest {
+		options.MaxDepth = 64
+		options.MaxEntries = min(options.MaxEntries, 20_000)
+		options.MaxResults = min(options.MaxResults, 500)
+	}
 	if agentSearch {
 		options.MaxDepth = 16
 		if options.MaxEntries > 10_000 {
@@ -130,6 +136,9 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	}
 	if limit := int(int64Query(r, "limit")); limit > 0 && limit < options.MaxResults {
 		options.MaxResults = limit
+	}
+	if limit := int(int64Query(r, "scan_limit")); limit > 0 && limit < options.MaxEntries {
+		options.MaxEntries = limit
 	}
 	if options.Type != "" && options.Type != "file" && options.Type != "directory" {
 		writeError(w, r, http.StatusBadRequest, "invalid_type",
@@ -153,6 +162,9 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.fail(w, r, err)
 		return
+	}
+	if options.Manifest {
+		w.Header().Set("X-Jolt-Folder-Manifest", "1")
 	}
 	writeJSON(w, http.StatusOK, result)
 }

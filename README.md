@@ -64,6 +64,10 @@ Two products, one boundary:
   password, expiry and download budget. A link is revocable, never grants more
   than its creator holds, and stops working the moment the creator loses access
   to the path.
+- **Operator workspace** — operations center, favorite and recent folders,
+  cross-node search, dual-pane browsing and folder comparison, and reusable copy recipes.
+- **Optional workflows** — cron schedules for signed copies, external resumable
+  uploads with review, and signed operational webhooks. See [operations](docs/OPERATIONS.md).
 - **Observability** — Prometheus metrics for both services on a dedicated
   `/metrics` endpoint behind its own token.
 - **Recovery** — offline consistent snapshots with integrity checks and SHA-256
@@ -89,7 +93,7 @@ audited access and large transfers that survive failures.
 | Automation and agent credentials | Service accounts with their own limited tokens; MCP with a token per agent | SSH keys, usually full access | Username and password | App tokens (Nextcloud) |
 | Public links | Password, expiry, download budget, revocable | No | No | Nextcloud/Seafile |
 | Mount as a drive | **No** | sshfs | **Yes, native** | Through WebDAV or clients |
-| Continuous two-way sync | **No**, transfers run on demand | No (cron + rsync) | No | **Yes** |
+| Continuous two-way sync | **No**, on-demand and scheduled copies | No (cron + rsync) | No | **Yes** |
 | Maturity | Release candidate, not yet approved for production ([`docs/RELEASE_V1.md`](docs/RELEASE_V1.md)) | Decades | Decades | Mature |
 
 Where Jolt is stronger:
