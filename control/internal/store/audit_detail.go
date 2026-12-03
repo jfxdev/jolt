@@ -51,3 +51,13 @@ func (s *Store) PurgeAuditBefore(ctx context.Context, before time.Time) (int64, 
 	}
 	return count, nil
 }
+
+// AuditWithDetail records an event with structured detail, such as how a
+// person signed in.
+func (s *Store) AuditWithDetail(ctx context.Context, actorID, actorType, action, resource, result, correlationID, sourceIP string, detail map[string]any) error {
+	encoded, err := json.Marshal(detail)
+	if err != nil {
+		return err
+	}
+	return s.appendAudit(ctx, auditRecord{actorID: actorID, actorType: actorType, action: action, resource: resource, result: result, correlationID: correlationID, sourceIP: sourceIP, detail: string(encoded)})
+}

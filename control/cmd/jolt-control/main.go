@@ -144,6 +144,9 @@ func main() {
 			return storage.PurgeStaleLoginAttempts(ctx, now.Add(-loginAttemptRetention))
 		},
 	}, sweep.Task{
+		Name: "oidc_login_states",
+		Run:  storage.PurgeExpiredOIDCLoginStates,
+	}, sweep.Task{
 		Name: "expired_shares",
 		// Expired links stop serving immediately; this only reclaims the rows,
 		// kept for a grace period so the audit trail outlives the link.

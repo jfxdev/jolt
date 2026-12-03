@@ -21,16 +21,18 @@ var (
 	ErrLastAdmin = errors.New("at least one enabled administrator is required")
 )
 
-const supportedSecurityVersion = 10
+const supportedSecurityVersion = 11
 
 type User struct {
-	ID           string    `json:"user_id"`
-	Username     string    `json:"username"`
-	PasswordHash string    `json:"-"`
-	Role         string    `json:"role"`
-	Enabled      bool      `json:"enabled"`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	ID           string `json:"user_id"`
+	Username     string `json:"username"`
+	PasswordHash string `json:"-"`
+	Role         string `json:"role"`
+	Enabled      bool   `json:"enabled"`
+	// AuthSource is AuthSourceLocal or AuthSourceOIDC.
+	AuthSource string    `json:"auth_source"`
+	CreatedAt  time.Time `json:"created_at"`
+	UpdatedAt  time.Time `json:"updated_at"`
 }
 
 type ServiceAccount struct {
@@ -395,6 +397,23 @@ CREATE TABLE IF NOT EXISTS login_attempts (
  key TEXT PRIMARY KEY, failures INTEGER NOT NULL DEFAULT 0,
  locked_until TEXT, updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS user_identities (
+ issuer TEXT NOT NULL, subject TEXT NOT NULL, user_id TEXT NOT NULL,
+ created_at TEXT NOT NULL, last_login_at TEXT NOT NULL,
+ PRIMARY KEY(issuer,subject),
+ FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_user_identities_user ON user_identities(user_id);
+CREATE TABLE IF NOT EXISTS oidc_role_grants (
+ user_id TEXT NOT NULL, role_id TEXT NOT NULL, created_at TEXT NOT NULL,
+ PRIMARY KEY(user_id,role_id),
+ FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE,
+ FOREIGN KEY(role_id) REFERENCES roles(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS oidc_login_states (
+ state_hash TEXT PRIMARY KEY, nonce TEXT NOT NULL, code_verifier TEXT NOT NULL,
+ return_to TEXT NOT NULL, expires_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS connections (
  request_id TEXT PRIMARY KEY, invite_id TEXT NOT NULL UNIQUE,
  issuer_node_id TEXT NOT NULL, target_node_id TEXT NOT NULL,
@@ -465,6 +484,7 @@ WHERE path LIKE 'workers/%'`); err != nil {
 		`ALTER TABLE managed_nodes ADD COLUMN cert_fingerprint TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE managed_nodes ADD COLUMN cert_issuer TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE managed_nodes ADD COLUMN auth_mode TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE users ADD COLUMN auth_source TEXT NOT NULL DEFAULT 'local'`,
 	} {
 		if _, err := s.db.Exec(statement); err != nil &&
 			!strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
@@ -1511,6 +1531,11 @@ func (s *Store) SetUserRoles(ctx context.Context, userID string, roleIDs []strin
 			return err
 		}
 	}
+	// A role removed by hand loses its provider grant, so assigning it again
+	// by hand makes it a manual role that a later login leaves alone.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM oidc_role_grants WHERE user_id=? AND role_id NOT IN (SELECT role_id FROM user_roles WHERE user_id=?)`, userID, userID); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -1692,7 +1717,7 @@ func (s *Store) EmergencyRecoverAdmin(ctx context.Context, newUserID, username, 
 		}
 		user = User{
 			ID: newUserID, Username: username, PasswordHash: passwordHash,
-			Role: "admin", Enabled: true, CreatedAt: now, UpdatedAt: now,
+			Role: "admin", Enabled: true, AuthSource: AuthSourceLocal, CreatedAt: now, UpdatedAt: now,
 		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO users(
 id,username,password_hash,role,enabled,created_at,updated_at) VALUES(?,?,?,?,1,?,?)`,
@@ -1702,9 +1727,17 @@ id,username,password_hash,role,enabled,created_at,updated_at) VALUES(?,?,?,?,1,?
 	case err != nil:
 		return AdminRecoveryResult{}, err
 	default:
-		user.PasswordHash, user.Role, user.Enabled, user.UpdatedAt = passwordHash, "admin", true, now
-		_, err = tx.ExecContext(ctx, `UPDATE users SET password_hash=?,role='admin',enabled=1,updated_at=? WHERE id=?`,
+		// Recovering a single sign-on account turns it into a local one: the
+		// provider would otherwise rewrite its role on the next login.
+		user.PasswordHash, user.Role, user.Enabled, user.AuthSource, user.UpdatedAt = passwordHash, "admin", true, AuthSourceLocal, now
+		_, err = tx.ExecContext(ctx, `UPDATE users SET password_hash=?,role='admin',enabled=1,auth_source='local',updated_at=? WHERE id=?`,
 			passwordHash, now.Format(time.RFC3339Nano), user.ID)
+		if err == nil {
+			_, err = tx.ExecContext(ctx, `DELETE FROM user_identities WHERE user_id=?`, user.ID)
+		}
+		if err == nil {
+			_, err = tx.ExecContext(ctx, `DELETE FROM oidc_role_grants WHERE user_id=?`, user.ID)
+		}
 	}
 	if err != nil {
 		return AdminRecoveryResult{}, err
@@ -1783,13 +1816,13 @@ func (s *Store) UserByUsername(ctx context.Context, username string) (User, erro
 	return user, err
 }
 
-const userSelect = `SELECT id,username,password_hash,role,enabled,created_at,updated_at FROM users`
+const userSelect = `SELECT id,username,password_hash,role,enabled,created_at,updated_at,auth_source FROM users`
 
 func scanUser(scanner interface{ Scan(...any) error }) (User, error) {
 	var user User
 	var enabled int
 	var createdAt, updatedAt string
-	err := scanner.Scan(&user.ID, &user.Username, &user.PasswordHash, &user.Role, &enabled, &createdAt, &updatedAt)
+	err := scanner.Scan(&user.ID, &user.Username, &user.PasswordHash, &user.Role, &enabled, &createdAt, &updatedAt, &user.AuthSource)
 	user.Enabled = enabled != 0
 	user.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdAt)
 	user.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updatedAt)
@@ -1913,6 +1946,12 @@ func (s *Store) DeleteUser(ctx context.Context, id string) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM temporary_policy_assignments WHERE subject_type='user' AND subject_id=?`, id); err != nil {
 		return err
 	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM user_identities WHERE user_id=?`, id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM oidc_role_grants WHERE user_id=?`, id); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM users WHERE id=?`, id); err != nil {
 		return err
 	}
@@ -1936,9 +1975,9 @@ func (s *Store) SessionUserAndExpiry(ctx context.Context, hash string) (User, ti
 	var user User
 	var enabled int
 	var createdAt, updatedAt, expiresAt string
-	err := s.db.QueryRowContext(ctx, `SELECT u.id,u.username,u.password_hash,u.role,u.enabled,u.created_at,u.updated_at,s.expires_at
+	err := s.db.QueryRowContext(ctx, `SELECT u.id,u.username,u.password_hash,u.role,u.enabled,u.created_at,u.updated_at,u.auth_source,s.expires_at
 FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=?`, hash).
-		Scan(&user.ID, &user.Username, &user.PasswordHash, &user.Role, &enabled, &createdAt, &updatedAt, &expiresAt)
+		Scan(&user.ID, &user.Username, &user.PasswordHash, &user.Role, &enabled, &createdAt, &updatedAt, &user.AuthSource, &expiresAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return user, time.Time{}, ErrNotFound
 	}

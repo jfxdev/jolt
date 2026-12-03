@@ -37,6 +37,12 @@ func TestControlRestoreDiagnosticsValidateKeyAdminAndNodeCredentials(t *testing.
 	if err := storage.EnsureAdmin(context.Background(), "admin", "admin", passwordHash); err != nil {
 		t.Fatal(err)
 	}
+	// A single sign-on administrator has no password hash by design.
+	if _, _, err := storage.ProvisionOIDCUser(context.Background(), store.OIDCIdentity{
+		Issuer: "https://id.example.com", Subject: "sso-admin", Username: "sso-admin", Role: "admin",
+	}, "sso-admin", time.Now()); err != nil {
+		t.Fatal(err)
+	}
 	token, err := security.Encrypt(key, "node-operational-token")
 	if err != nil {
 		t.Fatal(err)
@@ -57,7 +63,7 @@ func TestControlRestoreDiagnosticsValidateKeyAdminAndNodeCredentials(t *testing.
 		t.Fatal(err)
 	}
 	if report.Status != "ok" || !report.EncryptionKeyValid ||
-		report.EnabledAdminCount != 1 || report.NodeCount != 1 ||
+		report.EnabledAdminCount != 2 || report.NodeCount != 1 ||
 		report.NodeCredentialsValid != 1 {
 		t.Fatalf("unexpected restore report: %+v", report)
 	}

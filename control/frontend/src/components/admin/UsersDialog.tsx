@@ -7,6 +7,7 @@ import { useApiError } from "@/hooks/useApiError";
 import { useConfirm } from "@/context/ConfirmProvider";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -63,6 +64,10 @@ export function UsersDialog({
   const [roles, setRoles] = useState<Role[]>([]);
   const [policies, setPolicies] = useState<Policy[]>([]);
   const [editingId, setEditingId] = useState("");
+  // Single sign-on accounts sign in through the identity provider and have no
+  // password to change. Kept apart from the list, which a search can replace
+  // while the account is open.
+  const [editingSSO, setEditingSSO] = useState(false);
   const [form, setForm] = useState<UserForm>(EMPTY);
   const [roleIds, setRoleIds] = useState<string[]>([]);
   const [policyIds, setPolicyIds] = useState<string[]>([]);
@@ -112,6 +117,7 @@ export function UsersDialog({
 
   function reset() {
     setEditingId("");
+    setEditingSSO(false);
     setForm(EMPTY);
     setRoleIds([]);
     setPolicyIds([]);
@@ -129,6 +135,7 @@ export function UsersDialog({
 
   async function edit(target: User) {
     setEditingId(target.user_id);
+    setEditingSSO(target.auth_source === "oidc");
     setForm({
       username: target.username,
       password: "",
@@ -280,6 +287,11 @@ export function UsersDialog({
                       >
                         <TableCell className="font-medium">
                           {target.username}
+                          {target.auth_source === "oidc" && (
+                            <Badge variant="outline" className="ml-2">
+                              SSO
+                            </Badge>
+                          )}
                         </TableCell>
                         <TableCell>
                           {target.role === "admin" ? "Administrador" : "Operador"}
@@ -343,7 +355,14 @@ export function UsersDialog({
                   onClick={() => edit(target)}
                 >
                   <span>
-                    <strong className="block">{target.username}</strong>
+                    <strong className="block">
+                      {target.username}
+                      {target.auth_source === "oidc" && (
+                        <Badge variant="outline" className="ml-2">
+                          SSO
+                        </Badge>
+                      )}
+                    </strong>
                     <small className="text-muted-foreground">
                       {target.role === "admin" ? "Administrador" : "Operador"}
                     </small>
@@ -384,22 +403,31 @@ export function UsersDialog({
                 onChange={(e) => setForm({ ...form, username: e.target.value })}
               />
             </div>
-            <div className="grid gap-2">
-              <Label htmlFor="u-pass">
-                {editingId
-                  ? "Nova senha — deixe vazio para manter"
-                  : "Senha"}
-              </Label>
-              <Input
-                id="u-pass"
-                type="password"
-                value={form.password}
-                minLength={12}
-                required={!editingId}
-                autoComplete="new-password"
-                onChange={(e) => setForm({ ...form, password: e.target.value })}
-              />
-            </div>
+            {editingSSO ? (
+              <p className="text-sm text-muted-foreground">
+                Conta de SSO: entra pelo provedor de identidade, que também
+                define o nível administrativo a cada login.
+              </p>
+            ) : (
+              <div className="grid gap-2">
+                <Label htmlFor="u-pass">
+                  {editingId
+                    ? "Nova senha — deixe vazio para manter"
+                    : "Senha"}
+                </Label>
+                <Input
+                  id="u-pass"
+                  type="password"
+                  value={form.password}
+                  minLength={12}
+                  required={!editingId}
+                  autoComplete="new-password"
+                  onChange={(e) =>
+                    setForm({ ...form, password: e.target.value })
+                  }
+                />
+              </div>
+            )}
             <div className="grid gap-2">
               <Label>Nível administrativo</Label>
               <Select

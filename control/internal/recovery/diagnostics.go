@@ -106,8 +106,14 @@ WHERE status NOT IN ('rejected','expired') ORDER BY request_id`,
 }
 
 func validateAdminHashes(ctx context.Context, database *sql.DB, report *RestoreDiagnosticReport) {
+	// Single sign-on accounts have no password by design. Backups taken before
+	// single sign-on lack the column and hold only password accounts.
 	rows, err := database.QueryContext(ctx,
-		`SELECT id,password_hash FROM users WHERE role='admin' AND enabled=1`)
+		`SELECT id,password_hash FROM users WHERE role='admin' AND enabled=1 AND auth_source<>'oidc'`)
+	if err != nil && strings.Contains(err.Error(), "no such column") {
+		rows, err = database.QueryContext(ctx,
+			`SELECT id,password_hash FROM users WHERE role='admin' AND enabled=1`)
+	}
 	if err != nil {
 		report.add("error", "admin_credentials_unreadable", "database", "users", err.Error())
 		return

@@ -17,6 +17,12 @@ export interface AuthUser {
   username: string;
   role: string;
   enabled: boolean;
+  auth_source?: "local" | "oidc";
+}
+
+export interface AuthOptions {
+  password: boolean;
+  oidc: { enabled: boolean; display_name?: string; login_url?: string };
 }
 
 export interface User extends AuthUser {}

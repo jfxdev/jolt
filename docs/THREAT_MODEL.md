@@ -40,6 +40,12 @@ pelo Control Tower.
 - Senhas de usuários usam Argon2id. Login e desbloqueio de share possuem lockout
   persistido com `Retry-After`; cookies de sessão são revogáveis e Secure por
   padrão. O IP considerado é o peer TCP, não um `X-Forwarded-For` falsificável.
+- SSO por OpenID Connect é opcional ([OIDC.md](OIDC.md)): authorization code com
+  PKCE, `state` de uso único em cookie SameSite=Lax e `nonce` verificado no ID
+  token. Contas são vinculadas por `(issuer, sub)`, nunca por nome ou email, e o
+  acesso vem só de grupos mapeados, reaplicados a cada login. Quem controla o
+  provedor ou seus grupos controla quem entra; trate-o como parte da base
+  confiável. A senha local do admin segue como acesso de emergência.
 - Admins possuem acesso amplo. Operators usam policies diretas e roles; service
   accounts precisam de policy **e** membership do node em access group ativo.
   Sem grupo ativo, a autenticação falha fechado.

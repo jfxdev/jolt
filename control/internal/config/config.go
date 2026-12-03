@@ -61,7 +61,9 @@ type Config struct {
 	// caller in managed mode.
 	Authority *pki.Manager `json:"-"`
 
-	WorkloadProviders         *workload.ProviderSet `json:"-"`
+	WorkloadProviders *workload.ProviderSet `json:"-"`
+	// OIDC is nil unless single sign-on is configured.
+	OIDC                      *OIDC
 	AuthorizationSigningKeyID string
 	AuthorizationSigningKey   ed25519.PrivateKey `json:"-"`
 	SignedLocalReads          bool
@@ -250,6 +252,9 @@ func Load() (Config, error) {
 		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
 			return Config{}, errors.New("CONTROL_TOWER_PUBLIC_BASE_URL must be an absolute http or https URL")
 		}
+	}
+	if cfg.OIDC, err = loadOIDC(cfg.PublicBaseURL); err != nil {
+		return Config{}, err
 	}
 	if len(cfg.AdminPassword) < 12 {
 		return Config{}, errors.New("CONTROL_TOWER_ADMIN_PASSWORD must contain at least 12 characters")

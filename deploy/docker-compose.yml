@@ -66,6 +66,19 @@ services:
       CONTROL_TOWER_METRICS_TOKEN_FILE: /run/secrets/control_metrics_token
       CONTROL_TOWER_SECURE_COOKIES: "true"
       CONTROL_TOWER_PUBLIC_BASE_URL: ${CONTROL_TOWER_PUBLIC_BASE_URL:?Set the public HTTPS URL}
+      # Optional single sign-on; see docs/OIDC.md. Empty issuer disables it.
+      CONTROL_TOWER_OIDC_ISSUER_URL: ${CONTROL_TOWER_OIDC_ISSUER_URL:-}
+      CONTROL_TOWER_OIDC_CLIENT_ID: ${CONTROL_TOWER_OIDC_CLIENT_ID:-}
+      # Put the client secret in secrets/oidc/client_secret and set this to
+      # /run/secrets/oidc/client_secret (see docs/OIDC.md).
+      CONTROL_TOWER_OIDC_CLIENT_SECRET_FILE: ${CONTROL_TOWER_OIDC_CLIENT_SECRET_FILE:-}
+      CONTROL_TOWER_OIDC_DISPLAY_NAME: ${CONTROL_TOWER_OIDC_DISPLAY_NAME:-}
+      CONTROL_TOWER_OIDC_SCOPES: ${CONTROL_TOWER_OIDC_SCOPES:-}
+      CONTROL_TOWER_OIDC_USERNAME_CLAIM: ${CONTROL_TOWER_OIDC_USERNAME_CLAIM:-}
+      CONTROL_TOWER_OIDC_GROUPS_CLAIM: ${CONTROL_TOWER_OIDC_GROUPS_CLAIM:-}
+      CONTROL_TOWER_OIDC_ADMIN_GROUPS: ${CONTROL_TOWER_OIDC_ADMIN_GROUPS:-}
+      CONTROL_TOWER_OIDC_OPERATOR_GROUPS: ${CONTROL_TOWER_OIDC_OPERATOR_GROUPS:-}
+      CONTROL_TOWER_OIDC_ROLE_MAPPINGS: ${CONTROL_TOWER_OIDC_ROLE_MAPPINGS:-}
       PUID: ${PUID:-1000}
       PGID: ${PGID:-1000}
       UMASK: "077"
@@ -76,6 +89,8 @@ services:
       - ./secrets/control_admin_password:/run/secrets/control_admin_password:ro
       - ./secrets/control_db_key:/run/secrets/control_db_key:ro
       - ./secrets/control_metrics_token:/run/secrets/control_metrics_token:ro
+      # A directory, so deployments without single sign-on need no file here.
+      - ./secrets/oidc:/run/secrets/oidc:ro
     read_only: true
     tmpfs:
       - /tmp:size=64m,mode=1777
