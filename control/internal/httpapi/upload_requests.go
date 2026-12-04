@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -152,10 +153,24 @@ func (s *Server) listUploadRequests(w http.ResponseWriter, r *http.Request) {
 	if user.Role == "admin" {
 		owner = ""
 	}
-	items, err := s.store.UploadRequests(r.Context(), owner)
+	offset := 0
+	if raw := r.URL.Query().Get("offset"); raw != "" {
+		var err error
+		offset, err = strconv.Atoi(raw)
+		if err != nil || offset < 0 || offset > int(^uint(0)>>1)-100 {
+			writeError(w, r, http.StatusBadRequest, "invalid_offset", "Página de links inválida.")
+			return
+		}
+	}
+	const pageSize = 100
+	items, err := s.store.UploadRequests(r.Context(), owner, time.Now().Unix(), offset, pageSize+1)
 	if err != nil {
 		s.fail(w, r, err)
 		return
+	}
+	next := 0
+	if len(items) > pageSize {
+		items, next = items[:pageSize], offset+pageSize
 	}
 	visible := items[:0]
 	for _, item := range items {
@@ -163,7 +178,7 @@ func (s *Server) listUploadRequests(w http.ResponseWriter, r *http.Request) {
 			visible = append(visible, item)
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": visible})
+	writeJSON(w, http.StatusOK, map[string]any{"items": visible, "next_offset": next})
 }
 
 func (s *Server) managedUploadLink(w http.ResponseWriter, r *http.Request) (store.UploadRequest, bool) {
@@ -213,15 +228,20 @@ func (s *Server) listUploadBatches(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for index := range items {
-		visible := items[index].Files[:0]
-		for _, file := range items[index].Files {
-			if s.ingressPermission(r, link, file.Name, false) {
-				visible = append(visible, file)
-			}
-		}
-		items[index].Files = visible
+		items[index] = s.visibleUploadBatch(r, link, items[index])
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) visibleUploadBatch(r *http.Request, link store.UploadRequest, batch store.UploadRequestBatch) store.UploadRequestBatch {
+	visible := make([]store.UploadRequestFile, 0, len(batch.Files))
+	for _, file := range batch.Files {
+		if s.ingressPermission(r, link, file.Name, false) {
+			visible = append(visible, file)
+		}
+	}
+	batch.Files = visible
+	return batch
 }
 
 func (s *Server) publicIngressLink(w http.ResponseWriter, r *http.Request, write bool) (store.UploadRequest, func(), bool) {
@@ -394,6 +414,7 @@ type ingressNodeSession struct {
 	Offset    int64  `json:"offset"`
 	ChunkSize int64  `json:"chunk_size"`
 	Checksum  string `json:"checksum"`
+	State     string `json:"state"`
 }
 
 func (s *Server) openBatchFile(w http.ResponseWriter, r *http.Request) {
@@ -514,17 +535,17 @@ func (s *Server) submitUploadBatch(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	owner, valid := s.ingressOwner(r, link)
+	if !valid {
+		writeError(w, r, http.StatusForbidden, "upload_not_allowed", "A sessão de envio está indisponível.")
+		return
+	}
 	batch, ok := s.publicBatch(w, r, link)
 	if !ok {
 		return
 	}
 	if batch.State == "pending_review" || batch.State == "published" || batch.State == "partially_published" || batch.State == "rejected" {
 		writeJSON(w, http.StatusOK, batch)
-		return
-	}
-	owner, valid := s.ingressOwner(r, link)
-	if !valid {
-		writeError(w, r, http.StatusForbidden, "upload_not_allowed", "A sessão de envio está indisponível.")
 		return
 	}
 	node, err := s.store.GetNode(r.Context(), link.NodeID)
@@ -565,7 +586,7 @@ func (s *Server) submitUploadBatch(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, batch)
 		return
 	}
-	s.publishUploadBatch(w, r, owner, node, link, batch)
+	s.publishUploadBatch(w, r, owner, node, link, batch, false)
 }
 
 func (s *Server) reviewUploadBatch(w http.ResponseWriter, r *http.Request) {
@@ -577,6 +598,10 @@ func (s *Server) reviewUploadBatch(w http.ResponseWriter, r *http.Request) {
 	defer unlock()
 	link, ok = s.managedUploadLink(w, r)
 	if !ok {
+		return
+	}
+	if !s.folderPermission(r, folderLocation{link.NodeID, link.MountID, link.Path}, "create") {
+		writeError(w, r, http.StatusForbidden, "permission_denied", "A policy atual não permite revisar envios desta pasta.")
 		return
 	}
 	if link.RevokedAt != 0 || time.Now().Unix() >= link.ExpiresAt {
@@ -595,15 +620,11 @@ func (s *Server) reviewUploadBatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if batch.State == "published" || batch.State == "partially_published" || batch.State == "rejected" {
-		writeJSON(w, http.StatusOK, batch)
+		writeJSON(w, http.StatusOK, s.visibleUploadBatch(r, link, batch))
 		return
 	}
 	if batch.State != "pending_review" && batch.State != "publishing" {
 		writeError(w, r, http.StatusConflict, "upload_not_submitted", "O lote ainda não foi enviado para revisão.")
-		return
-	}
-	if !s.folderPermission(r, folderLocation{link.NodeID, link.MountID, link.Path}, "create") {
-		writeError(w, r, http.StatusForbidden, "permission_denied", "A policy atual não permite revisar envios desta pasta.")
 		return
 	}
 	switch input.Action {
@@ -618,20 +639,45 @@ func (s *Server) reviewUploadBatch(w http.ResponseWriter, r *http.Request) {
 		}
 		batch.State = "rejected"
 		s.audit(r, "upload_request_reject", "control-tower/upload-requests/"+link.ID, "allowed")
-		writeJSON(w, http.StatusOK, batch)
+		writeJSON(w, http.StatusOK, s.visibleUploadBatch(r, link, batch))
 	case "approve":
 		node, err := s.store.GetNode(r.Context(), link.NodeID)
 		if err != nil {
 			writeIngressNodeError(w, r, err)
 			return
 		}
-		s.publishUploadBatch(w, r, r, node, link, batch)
+		s.publishUploadBatch(w, r, r, node, link, batch, true)
 	default:
 		writeError(w, r, http.StatusBadRequest, "invalid_upload_action", "Escolha aprovar ou rejeitar o lote.")
 	}
 }
 
-func (s *Server) publishUploadBatch(w http.ResponseWriter, r, reviewer *http.Request, node store.Node, link store.UploadRequest, batch store.UploadRequestBatch) {
+func (s *Server) reconcileIngressFile(ctx context.Context, node store.Node, link store.UploadRequest, file *store.UploadRequestFile, correlationID string) error {
+	var outcome ingressNodeSession
+	err := s.callNodeJSON(ctx, node, http.MethodGet, ingressNodePath(link, file.ID)+"/publication", nil, &outcome, correlationID)
+	if err != nil {
+		var nodeError *nodeAPIError
+		if errors.As(err, &nodeError) && nodeError.Code == "upload_content_rejected" {
+			file.State, file.Reason = "rejected", "destination_or_content_rejected"
+			return nil
+		}
+		return err
+	}
+	switch outcome.State {
+	case "completed":
+		if outcome.Checksum == "" || outcome.Checksum != file.Checksum {
+			return errors.New("ingress publication checksum does not match the sealed upload")
+		}
+		file.State, file.Reason = "published", ""
+	case "unpublished":
+		file.State = "sealed"
+	default:
+		return errors.New("unknown ingress publication state")
+	}
+	return nil
+}
+
+func (s *Server) publishUploadBatch(w http.ResponseWriter, r, reviewer *http.Request, node store.Node, link store.UploadRequest, batch store.UploadRequestBatch, managed bool) {
 	owner, valid := s.ingressOwner(r, link)
 	if !valid {
 		writeError(w, r, http.StatusForbidden, "upload_not_allowed", "O titular do link perdeu acesso à pasta.")
@@ -642,8 +688,19 @@ func (s *Server) publishUploadBatch(w http.ResponseWriter, r, reviewer *http.Req
 		return
 	}
 	published, rejected := 0, 0
+	correlationID := r.Header.Get("X-Correlation-ID")
 	for index := range batch.Files {
 		file := &batch.Files[index]
+		if file.State == "publishing" {
+			if err := s.reconcileIngressFile(r.Context(), node, link, file, correlationID); err != nil {
+				writeIngressNodeError(w, r, err)
+				return
+			}
+			if err := s.store.UpdateUploadRequestFile(r.Context(), *file); err != nil {
+				s.fail(w, r, err)
+				return
+			}
+		}
 		switch file.State {
 		case "published":
 			published++
@@ -659,13 +716,22 @@ func (s *Server) publishUploadBatch(w http.ResponseWriter, r, reviewer *http.Req
 		if !s.ingressPermission(owner, link, file.Name, link.Review) || !s.ingressPermission(reviewer, link, file.Name, false) {
 			file.State, file.Reason = "rejected", "permission_denied"
 		} else {
+			file.State = "publishing"
+			if err := s.store.UpdateUploadRequestFile(r.Context(), *file); err != nil {
+				s.fail(w, r, err)
+				return
+			}
 			var result ingressNodeSession
-			err := s.callNodeJSON(r.Context(), node, http.MethodPost, ingressNodePath(link, file.ID)+"/publish", nil, &result, r.Header.Get("X-Correlation-ID"))
+			err := s.callNodeJSON(r.Context(), node, http.MethodPost, ingressNodePath(link, file.ID)+"/publish", nil, &result, correlationID)
 			if err == nil {
-				file.State, file.Checksum = "published", result.Checksum
+				if result.State != "completed" || result.Checksum == "" || result.Checksum != file.Checksum {
+					writeIngressNodeError(w, r, errors.New("invalid ingress publication receipt"))
+					return
+				}
+				file.State, file.Reason = "published", ""
 			} else {
 				var nodeError *nodeAPIError
-				if !errors.As(err, &nodeError) || nodeError.StatusCode < 400 || nodeError.StatusCode >= 500 || nodeError.StatusCode == http.StatusTooManyRequests {
+				if !errors.As(err, &nodeError) || (nodeError.Code != "conflict" && nodeError.Code != "upload_content_rejected") {
 					writeIngressNodeError(w, r, err)
 					return
 				}
@@ -695,6 +761,9 @@ func (s *Server) publishUploadBatch(w http.ResponseWriter, r, reviewer *http.Req
 	}
 	s.audit(reviewer, "upload_request_publish", "control-tower/upload-requests/"+link.ID, batch.State)
 	s.registry.Inc("jolt_control_upload_request_batches_total", batch.State)
+	if managed {
+		batch = s.visibleUploadBatch(reviewer, link, batch)
+	}
 	writeJSON(w, http.StatusOK, batch)
 }
 
@@ -715,7 +784,8 @@ func (s *Server) cleanupUploadRequests(ctx context.Context) {
 	if bytes, err := s.store.UploadRequestReservedBytes(ctx); err == nil {
 		s.registry.SetGauge("jolt_control_upload_requests_reserved_bytes", bytes)
 	}
-	items, err := s.store.UploadCleanup(ctx, time.Now().Unix())
+	now := time.Now()
+	items, err := s.store.UploadCleanup(ctx, now.Unix())
 	if err != nil {
 		s.log.Warn("list staged uploads for cleanup", "error", err)
 		return
@@ -724,16 +794,65 @@ func (s *Server) cleanupUploadRequests(ctx context.Context) {
 		item := items[index]
 		unlock := s.ingressLock(item.RequestID)
 		defer unlock()
-		request, cancel := context.WithTimeout(ctx, 4*time.Second)
-		defer cancel()
-		node, err := s.store.GetNode(request, item.NodeID)
-		if err == nil {
-			err = s.callNodeJSON(request, node, http.MethodDelete, ingressNodePath(store.UploadRequest{ID: item.RequestID, MountID: item.MountID}, item.FileID), nil, nil, item.BatchID)
+		retryAt := int64(0)
+		if err := s.cleanupUploadFile(ctx, item); err != nil {
+			retryAt = time.Now().Add(5 * time.Minute).Unix()
 		}
-		var nodeError *nodeAPIError
-		if err == nil || errors.Is(err, store.ErrNotFound) || errors.As(err, &nodeError) &&
-			(nodeError.StatusCode == http.StatusNotFound || nodeError.StatusCode == http.StatusGone) {
-			_ = s.store.RecordUploadCleanup(request, item.FileID)
+		if err := s.store.RecordUploadCleanup(ctx, item.FileID, retryAt); err != nil && ctx.Err() == nil {
+			s.log.Warn("record staged upload cleanup", "error", err)
 		}
 	})
+	if err := s.store.FinalizeExpiredUploadBatches(ctx, time.Now().Unix()); err != nil && ctx.Err() == nil {
+		s.log.Warn("finalize expired upload batches", "error", err)
+	}
+}
+
+func (s *Server) cleanupUploadFile(ctx context.Context, item store.UploadCleanupItem) error {
+	batch, err := s.store.UploadBatch(ctx, item.BatchID, item.RequestID)
+	if err != nil {
+		return err
+	}
+	var file store.UploadRequestFile
+	for _, current := range batch.Files {
+		if current.ID == item.FileID {
+			file = current
+			break
+		}
+	}
+	if file.ID == "" {
+		return store.ErrNotFound
+	}
+	if file.Cleaned {
+		return nil
+	}
+	link := store.UploadRequest{ID: item.RequestID, MountID: item.MountID}
+	node, nodeErr := s.store.GetNode(ctx, item.NodeID)
+	remote, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	if file.State == "publishing" {
+		if nodeErr != nil {
+			return nodeErr
+		}
+		if err := s.reconcileIngressFile(remote, node, link, &file, item.BatchID); err != nil {
+			return err
+		}
+	}
+	if file.State != "published" && file.State != "rejected" {
+		file.State, file.Reason = "rejected", "link_inactive"
+	}
+	if err := s.store.UpdateUploadRequestFile(ctx, file); err != nil {
+		return err
+	}
+	if errors.Is(nodeErr, store.ErrNotFound) {
+		return nil
+	}
+	if nodeErr != nil {
+		return nodeErr
+	}
+	err = s.callNodeJSON(remote, node, http.MethodDelete, ingressNodePath(link, file.ID), nil, nil, item.BatchID)
+	var nodeError *nodeAPIError
+	if errors.As(err, &nodeError) && (nodeError.Code == "upload_not_found" || nodeError.Code == "upload_content_rejected") {
+		return nil
+	}
+	return err
 }

@@ -439,6 +439,7 @@ CREATE TABLE IF NOT EXISTS operation_alerts (
  attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_operation_alerts_delivery ON operation_alerts(delivery_state,next_attempt_at);
+CREATE INDEX IF NOT EXISTS idx_operation_alerts_created ON operation_alerts(created_at DESC,id DESC);
 CREATE TABLE IF NOT EXISTS operation_alert_reads (
  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
  alert_id TEXT NOT NULL REFERENCES operation_alerts(id) ON DELETE CASCADE,
@@ -552,7 +553,10 @@ WHERE path LIKE 'workers/%'`); err != nil {
 			return err
 		}
 	}
-	return nil
+	if err := s.normalizeFolderVisitTimes(); err != nil {
+		return err
+	}
+	return s.migrateUploadCleanup()
 }
 
 func (s *Store) renameColumnIfNeeded(table, oldName, newName string) error {

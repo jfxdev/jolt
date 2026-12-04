@@ -37,14 +37,16 @@ export default function NetworkSearchPage() {
     const text = (key: string) => String(form.get(key) || "").trim();
     const minimum = text("minimum");
     const maximum = text("maximum");
+    const maxSize = maximum ? Math.round(Number(maximum) * 1048576) : 0;
     try {
+      if (maximum && maxSize < 1) throw new Error("Informe um máximo de pelo menos 1 byte ou deixe o campo vazio.");
       const answer = await api.networkSearch({
         scopes: scope === "folder" ? [current] : [],
         node_ids: scope === "nodes" ? nodeIDs : [],
         all: scope === "all",
         query: text("query"), type: text("type"), extensions: text("extensions").split(",").map((value) => value.trim()).filter(Boolean),
         min_size: minimum ? Math.round(Number(minimum) * 1048576) : 0,
-        max_size: maximum ? Math.round(Number(maximum) * 1048576) : 0,
+        max_size: maxSize,
         modified_after: text("after") ? new Date(text("after")).toISOString() : undefined,
         modified_before: text("before") ? new Date(text("before")).toISOString() : undefined,
       }, request.signal);

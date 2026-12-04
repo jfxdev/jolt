@@ -95,7 +95,10 @@ export default function NetworkOverviewPage() {
           }
           if ((data?.jobs.value?.counts.waiting_user_decision || 0) > 0) {
             entries.push(<Link key={`${node.node_id}/jobs`} to={`/jobs?${new URLSearchParams({ node: node.node_id, state: "waiting_user_decision" })}`}
-              className="rounded-md border px-3 py-2 text-sm text-warning hover:bg-muted">{node.name} · Jobs aguardando decisão</Link>);
+              className="rounded-md border px-3 py-2 text-sm text-warning hover:bg-muted">
+              {node.name} · Jobs aguardando decisão
+              {data?.jobs.error && data.jobs.observedAt && ` · Dados anteriores de ${formatDate(data.jobs.observedAt)}`}
+            </Link>);
           }
           return entries;
         })}

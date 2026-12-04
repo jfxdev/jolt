@@ -496,6 +496,9 @@ func (s *Service) Search(ctx context.Context, mountID, relative string, options 
 		if options.Filter != nil {
 			info, err := safeLstat(current)
 			if err != nil {
+				if options.Manifest && !result.Truncated {
+					result.Truncated, result.TruncatedReason = true, "unreadable"
+				}
 				if entry.IsDir() {
 					return fs.SkipDir
 				}

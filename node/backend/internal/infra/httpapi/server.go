@@ -133,6 +133,7 @@ func New(cfg config.Config, identity entities.Identity, files *filesystem.Servic
 		mux.HandleFunc("PUT /api/v1/crypto/api-cert", s.managedTrust(s.installAPICertificate))
 	}
 	mux.HandleFunc("GET /api/v1/jobs", s.listJobs)
+	mux.HandleFunc("GET /api/v1/operations/job-observations", s.listJobObservations)
 	mux.HandleFunc("GET /api/v1/jobs/summary", s.jobSummary)
 	mux.HandleFunc("GET /api/v1/jobs/events", s.streamJobEvents)
 	mux.HandleFunc("GET /api/v1/jobs/{jobID}", s.getJob)
@@ -1253,14 +1254,29 @@ func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": s.visibleJobs(r.Context(), items)})
+}
+
+func (s *Server) listJobObservations(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	limit, _ := strconv.Atoi(query.Get("limit"))
+	items, next, err := s.jobs.ListObservations(r.Context(), query.Get("state"), query.Get("before"), limit)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": s.visibleJobs(r.Context(), items), "next_before": next})
+}
+
+func (s *Server) visibleJobs(ctx context.Context, items []entities.Job) []entities.Job {
 	visible := items[:0]
 	for _, item := range items {
-		if s.hideJob(r.Context(), &item) {
+		if s.hideJob(ctx, &item) {
 			continue
 		}
 		visible = append(visible, item)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": visible})
+	return visible
 }
 
 func (s *Server) getJob(w http.ResponseWriter, r *http.Request) {
@@ -2077,7 +2093,7 @@ paths:
       responses:
         "200": {description: Private upload updated}
     delete:
-      summary: Discard a private partial upload
+      summary: Discard a private partial upload or acknowledge a recorded outcome
       responses:
         "204": {description: Private data removed}
   /api/v1/ingress/{mountID}/{ingressID}/{uploadID}/verification:
@@ -2107,6 +2123,15 @@ paths:
       summary: Inspect and atomically publish a sealed private upload without overwrite
       responses:
         "201": {description: Durable publication receipt}
+  /api/v1/ingress/{mountID}/{ingressID}/{uploadID}/publication:
+    parameters:
+      - {name: mountID, in: path, required: true, schema: {type: string}}
+      - {name: ingressID, in: path, required: true, schema: {type: string}}
+      - {name: uploadID, in: path, required: true, schema: {type: string}}
+    get:
+      summary: Reconcile private ingress publication without moving the staged file
+      responses:
+        "200": {description: Completed with checksum or unpublished}
   /health:
     get:
       security: []
@@ -2782,6 +2807,15 @@ paths:
                 properties:
                   counts: {type: object, additionalProperties: {type: integer}}
                   observed_at: {type: string, format: date-time}
+  /api/v1/operations/job-observations:
+    get:
+      summary: Page the Control Tower job observations by state
+      parameters:
+        - {name: state, in: query, required: true, schema: {type: string, enum: [running, waiting_user_decision, failed]}}
+        - {name: before, in: query, schema: {type: string}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 500}}
+      responses:
+        "200": {description: Jobs and next_before cursor. Failed observations are limited to recent failures.}
   /api/v1/jobs/events:
     get:
       parameters:

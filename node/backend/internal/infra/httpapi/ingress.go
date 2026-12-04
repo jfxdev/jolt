@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jfxdev/jolt/backend/internal/entities"
 	"github.com/jfxdev/jolt/backend/internal/signedauth"
 )
 
@@ -24,9 +25,10 @@ func (s *Server) registerIngress(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+resource, s.ingress(false, s.uploadLocked(s.getUploadSession)))
 	mux.HandleFunc("GET "+resource+"/verification", s.ingress(false, s.uploadLocked(s.verifyUploadSession)))
 	mux.HandleFunc("PATCH "+resource, s.ingress(false, s.uploadLocked(s.appendUploadChunk)))
-	mux.HandleFunc("DELETE "+resource, s.ingress(false, s.uploadLocked(s.abortUploadSession)))
+	mux.HandleFunc("DELETE "+resource, s.ingress(false, s.uploadLocked(s.cleanupIngress)))
 	mux.HandleFunc("POST "+resource+"/seal", s.ingress(false, s.uploadLocked(s.sealIngress)))
 	mux.HandleFunc("POST "+resource+"/publish", s.ingress(false, s.uploadLocked(s.publishIngress)))
+	mux.HandleFunc("GET "+resource+"/publication", s.ingress(false, s.uploadLocked(s.ingressPublication)))
 }
 
 func (s *Server) ingress(create bool, next http.HandlerFunc) http.HandlerFunc {
@@ -85,5 +87,62 @@ func (s *Server) publishIngress(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusConflict, "upload_not_sealed", "O envio deve ser finalizado antes de ser publicado.", nil)
 		return
 	}
+	if !session.ExpiresAt.IsZero() && session.State != "completed" {
+		ctx, cancel := context.WithDeadline(r.Context(), session.ExpiresAt)
+		defer cancel()
+		r = r.WithContext(ctx)
+	}
 	s.completeUploadSession(w, r)
+}
+
+// ingressPublished checks durable evidence without moving a staged file.
+func (s *Server) ingressPublished(ctx context.Context, session entities.UploadSession) (bool, error) {
+	switch session.State {
+	case "completed":
+		return true, nil
+	case "publishing":
+		return s.files.PublishedUpload(ctx, session)
+	default:
+		return false, nil
+	}
+}
+
+func (s *Server) ingressPublication(w http.ResponseWriter, r *http.Request) {
+	session, ok := s.readUploadSession(w, r, true)
+	if !ok {
+		return
+	}
+	published, err := s.ingressPublished(r.Context(), session)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if !published {
+		writeJSON(w, http.StatusOK, map[string]string{"state": "unpublished"})
+		return
+	}
+	checksum := session.Checksum
+	if session.State == "publishing" {
+		checksum = session.PublishChecksum
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"state": "completed", "checksum": checksum})
+}
+
+func (s *Server) cleanupIngress(w http.ResponseWriter, r *http.Request) {
+	session, ok := s.readUploadSession(w, r, true)
+	if !ok {
+		return
+	}
+	published, err := s.ingressPublished(r.Context(), session)
+	if err == nil && !published {
+		err = s.files.AbortUpload(r.Context(), session.MountID, session.Destination, session.ID)
+	}
+	if err == nil {
+		err = s.store.DeleteUploadSession(r.Context(), session.ID)
+	}
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }

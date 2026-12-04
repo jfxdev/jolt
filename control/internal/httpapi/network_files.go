@@ -284,13 +284,17 @@ type folderComparisonRow struct {
 
 func compareFileRows(left, right fileQueryResult) []folderComparisonRow {
 	rows := map[string]*folderComparisonRow{}
+	blocked := map[string]bool{}
 	for _, entry := range left.Entries {
-		if !entry.Blocked {
-			rows[entry.Path] = &folderComparisonRow{Path: entry.Path, Left: &entry}
+		if entry.Blocked {
+			blocked[entry.Path] = true
+			continue
 		}
+		rows[entry.Path] = &folderComparisonRow{Path: entry.Path, Left: &entry}
 	}
 	for _, entry := range right.Entries {
 		if entry.Blocked {
+			blocked[entry.Path] = true
 			continue
 		}
 		row := rows[entry.Path]
@@ -303,6 +307,8 @@ func compareFileRows(left, right fileQueryResult) []folderComparisonRow {
 	items := make([]folderComparisonRow, 0, len(rows))
 	for _, row := range rows {
 		switch {
+		case blocked[row.Path]:
+			row.State = "inconclusive"
 		case row.Left == nil:
 			row.State = "right_only"
 			if left.Truncated || left.State != "ok" {
@@ -377,7 +383,7 @@ func (s *Server) compareFolders(w http.ResponseWriter, r *http.Request) {
 	}
 	for index := range items {
 		row := &items[index]
-		if !requested[row.Path] {
+		if !requested[row.Path] || row.State == "inconclusive" {
 			continue
 		}
 		left, leftOK := s.comparisonChecksum(r, input.Left, row.Left)

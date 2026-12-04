@@ -14,6 +14,7 @@ export function FolderFavorite({ folder, fallback }: { folder: FolderLocation; f
   const [open, setOpen] = useState(false);
   const [label, setLabel] = useState("");
   const [busy, setBusy] = useState(false);
+  const labelTooLong = Array.from(label.trim()).length > 160;
   const handleError = useApiError();
   async function update(remove = false) {
     setBusy(true);
@@ -39,11 +40,12 @@ export function FolderFavorite({ folder, fallback }: { folder: FolderLocation; f
       <PopoverContent align="end">
         <form className="grid gap-3" onSubmit={(event) => { event.preventDefault(); void update(); }}>
           <label className="grid gap-1.5 text-sm">Nome na barra lateral
-            <Input value={label} onChange={(event) => setLabel(event.target.value)} maxLength={120} required />
+            <Input value={label} onChange={(event) => setLabel(event.target.value)} required aria-invalid={labelTooLong} />
           </label>
+          {labelTooLong && <p role="alert" className="text-sm text-destructive">Use até 160 caracteres no nome do favorito.</p>}
           <div className="flex justify-end gap-2">
             {existing && <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => void update(true)}>Remover</Button>}
-            <Button type="submit" size="sm" disabled={busy || !label.trim()}>Salvar</Button>
+            <Button type="submit" size="sm" disabled={busy || !label.trim() || labelTooLong}>Salvar</Button>
           </div>
         </form>
       </PopoverContent>

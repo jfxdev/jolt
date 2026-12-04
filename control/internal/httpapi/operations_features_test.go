@@ -2,6 +2,9 @@ package httpapi
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +18,7 @@ import (
 	"time"
 
 	"github.com/jfxdev/jolt/control/internal/config"
+	"github.com/jfxdev/jolt/control/internal/rbac"
 	"github.com/jfxdev/jolt/control/internal/security"
 	"github.com/jfxdev/jolt/control/internal/store"
 )
@@ -61,6 +65,25 @@ func TestFolderComparisonKeepsPartialResultsAndRequiresMatchingNodeCapability(t 
 	}
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Left.State != "ok" || result.Right.State != "unsupported" || len(result.Items) != 150 || result.Items[0].State != "inconclusive" {
 		t.Fatalf("unexpected comparison (%d): %.500s", w.Code, w.Body.String())
+	}
+}
+
+func TestFolderComparisonHidesBlockedEntriesWithoutClaimingAbsence(t *testing.T) {
+	left := fileQueryResult{State: "ok", Entries: []fileQueryEntry{
+		{Path: "visible-left", Type: "file"},
+		{Path: "visible-right", Type: "file", Blocked: true, Size: 123},
+		{Path: "hidden", Type: "file", Blocked: true},
+	}}
+	right := fileQueryResult{State: "ok", Entries: []fileQueryEntry{
+		{Path: "visible-left", Type: "file", Blocked: true, Size: 456},
+		{Path: "visible-right", Type: "file"},
+		{Path: "right-only", Type: "file"},
+	}}
+	rows := compareFileRows(left, right)
+	if len(rows) != 3 || rows[0].State != "right_only" ||
+		rows[1].State != "inconclusive" || rows[1].Right != nil ||
+		rows[2].State != "inconclusive" || rows[2].Left != nil {
+		t.Fatalf("unexpected comparison: %+v", rows)
 	}
 }
 
@@ -120,6 +143,66 @@ func TestPublicUploadBatchesRequireBothKeysAndRespectLinkQuota(t *testing.T) {
 	call(http.MethodGet, "/batches/"+batch.ID, key, "", http.StatusNotFound)
 }
 
+func TestUploadReviewUsesCurrentFolderAndFilePermissions(t *testing.T) {
+	actor := store.User{ID: "owner", Username: "owner", Role: "operator", Enabled: true}
+	handler, storage, session := testUserHandlerConfigured(t, actor, nil, func(cfg *config.Config) { cfg.UploadRequests = true })
+	ctx := context.Background()
+	now := time.Now()
+	folder := "nodes/node/files/mounts/m"
+	policy := store.Policy{ID: "upload", Name: "upload", CreatedAt: now, UpdatedAt: now, Rules: []rbac.Rule{
+		{Path: "nodes/node", Capabilities: []string{"list"}},
+		{Path: folder, Capabilities: []string{"create"}},
+		{Path: folder + "/visible.txt", Capabilities: []string{"create"}},
+		{Path: folder + "/restricted.txt", Capabilities: []string{"deny"}},
+	}}
+	if err := storage.CreatePolicy(ctx, policy); err != nil {
+		t.Fatal(err)
+	}
+	if err := storage.SetSubjectPolicies(ctx, "user", actor.ID, []string{policy.ID}); err != nil {
+		t.Fatal(err)
+	}
+	token, _ := randomUploadKey()
+	batchKey, _ := randomUploadKey()
+	link := store.UploadRequest{ID: "req_test", OwnerID: actor.ID, NodeID: "node", MountID: "m",
+		TokenHash: security.Digest(token), MaxFiles: 2, MaxBytes: 2, ExpiresAt: now.Add(time.Hour).Unix()}
+	if err := storage.SaveUploadRequest(ctx, link); err != nil {
+		t.Fatal(err)
+	}
+	batch := store.UploadRequestBatch{ID: "batch-test", RequestID: link.ID, KeyHash: security.Digest(batchKey), State: "pending_review",
+		CreatedAt: now.Unix(), Files: []store.UploadRequestFile{
+			{ID: "upl_visible", Name: "visible.txt", Size: 1, State: "sealed"},
+			{ID: "upl_restricted", Name: "restricted.txt", Size: 1, State: "sealed"},
+		}}
+	if _, err := storage.CreateUploadBatch(ctx, link, batch); err != nil {
+		t.Fatal(err)
+	}
+	review := "/api/v1/control-tower/upload-requests/" + link.ID + "/batches/" + batch.ID
+	for range 2 {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, authenticatedRequest(http.MethodPost, review, session, []byte(`{"action":"reject"}`)))
+		var result store.UploadRequestBatch
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &result) != nil || len(result.Files) != 1 || result.Files[0].ID != "upl_visible" {
+			t.Fatalf("review receipt: %d %s", w.Code, w.Body)
+		}
+	}
+	if err := storage.SetSubjectPolicies(ctx, "user", actor.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, authenticatedRequest(http.MethodPost, review, session, []byte(`{"action":"reject"}`)))
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("managed receipt after permission removal: %d", w.Code)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/public/upload-request/batches/"+batch.ID+"/submit", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("X-Jolt-Batch-Key", batchKey)
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("public receipt after permission removal: %d", w.Code)
+	}
+}
+
 func TestOperationWebhookRetriesSameSignedEvent(t *testing.T) {
 	_, storage, _ := testUserHandler(t, store.User{ID: "admin", Username: "admin", Role: "admin", Enabled: true})
 	secret := strings.Repeat("test-", 8)
@@ -129,7 +212,10 @@ func TestOperationWebhookRetriesSameSignedEvent(t *testing.T) {
 		if err != nil {
 			t.Error(err)
 		}
-		if got, want := r.Header.Get("X-Jolt-Signature"), signOperationWebhook(secret, r.Header.Get("X-Jolt-Timestamp"), body); got != want {
+		timestamp := r.Header.Get("X-Jolt-Timestamp")
+		mac := hmac.New(sha256.New, []byte(secret))
+		fmt.Fprintf(mac, "%s.%s", timestamp, body)
+		if got, want := r.Header.Get("X-Jolt-Signature"), "sha256="+hex.EncodeToString(mac.Sum(nil)); timestamp == "" || got == "" || got != want {
 			t.Errorf("signature=%q want %q", got, want)
 		}
 		if r.Header.Get("X-Jolt-Event-ID") != "alert-test" || !strings.Contains(string(body), `"id":"alert-test"`) {
@@ -162,6 +248,128 @@ func TestOperationWebhookRetriesSameSignedEvent(t *testing.T) {
 	saved, err := storage.OperationAlert(ctx, event.ID, "admin")
 	if err != nil || saved.Delivery != "delivered" || saved.Attempts != 2 {
 		t.Fatalf("delivery not durable: %+v %v", saved, err)
+	}
+}
+
+func TestOperationAlertLimitIgnoresInvisibleRows(t *testing.T) {
+	handler, storage, session := testUserHandler(t, store.User{ID: "admin", Username: "admin", Role: "admin", Enabled: true})
+	ctx := context.Background()
+	now := time.Now().Unix()
+	for index := range 250 {
+		alert := store.OperationAlert{ID: fmt.Sprintf("hidden-%03d", index), Event: "schedule_failed", CreatedAt: now}
+		if err := storage.SaveOperationAlert(ctx, alert, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	alert := store.OperationAlert{ID: "visible", Event: "job_failed", NodeID: "node", JobID: "job", CreatedAt: now - 1}
+	if err := storage.SaveOperationAlert(ctx, alert, false); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/control-tower/operation-alerts", nil)
+	req.AddCookie(&http.Cookie{Name: sessionCookie, Value: session})
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	var result struct{ Items []store.OperationAlert }
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &result) != nil || len(result.Items) != 1 || result.Items[0].ID != "visible" {
+		t.Fatalf("filtered alerts: %d %.500s", w.Code, w.Body)
+	}
+}
+
+func TestExpiredUploadCleanupReconcilesBeforeDiscarding(t *testing.T) {
+	_, storage, _ := testUserHandler(t, store.User{ID: "admin", Username: "admin", Role: "admin", Enabled: true})
+	ctx := context.Background()
+	now := time.Now()
+	key := make([]byte, 32)
+	token, err := security.Encrypt(key, "test-node-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := storage.SaveNode(ctx, store.Node{ID: "node", Name: "node", Endpoint: "http://node.test", TokenEncrypted: token, State: "online", CreatedAt: now, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	link := store.UploadRequest{ID: "req_test", OwnerID: "admin", NodeID: "node", MountID: "m", TokenHash: "test", MaxFiles: 2, MaxBytes: 2, ExpiresAt: now.Add(-time.Minute).Unix()}
+	if err := storage.SaveUploadRequest(ctx, link); err != nil {
+		t.Fatal(err)
+	}
+	checksum := strings.Repeat("a", 64)
+	batch := store.UploadRequestBatch{ID: "batch-test", RequestID: link.ID, KeyHash: "key", State: "publishing", CreatedAt: now.Unix(), Files: []store.UploadRequestFile{
+		{ID: "upl_first", Name: "first", Size: 1, State: "publishing", Checksum: checksum},
+		{ID: "upl_second", Name: "second", Size: 1, State: "publishing", Checksum: checksum},
+	}}
+	if _, err := storage.CreateUploadBatch(ctx, link, batch); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range batch.Files {
+		if err := storage.UpdateUploadRequestFile(ctx, file); err != nil {
+			t.Fatal(err)
+		}
+	}
+	client := &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		switch request.Method {
+		case http.MethodGet:
+			body := `{"state":"unpublished"}`
+			if strings.Contains(request.URL.Path, "upl_first") {
+				body = fmt.Sprintf(`{"state":"completed","checksum":%q}`, checksum)
+			}
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+		case http.MethodDelete:
+			stored, err := storage.UploadBatch(request.Context(), batch.ID, link.ID)
+			if err != nil {
+				return nil, err
+			}
+			for _, file := range stored.Files {
+				if strings.HasSuffix(request.URL.Path, file.ID) && file.State != "published" && file.State != "rejected" {
+					t.Errorf("deleted %s before persisting its outcome", file.ID)
+				}
+			}
+			return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody}, nil
+		default:
+			t.Errorf("cleanup unexpectedly requested %s %s", request.Method, request.URL.Path)
+			return nil, errors.New("unexpected cleanup request")
+		}
+	})}
+	s, _ := newServerHandler(config.Config{EncryptionKey: key}, storage, slog.New(slog.NewTextHandler(io.Discard, nil)), client)
+	s.cleanupUploadRequests(ctx)
+	stored, err := storage.UploadBatch(ctx, batch.ID, link.ID)
+	if err != nil || stored.State != "partially_published" || len(stored.Files) != 2 ||
+		stored.Files[0].State != "published" || stored.Files[1].State != "rejected" ||
+		!stored.Files[0].Cleaned || !stored.Files[1].Cleaned {
+		t.Fatalf("reconciled batch: %+v %v", stored, err)
+	}
+}
+
+func TestScheduleRefreshesPreviousJobBeforeClaim(t *testing.T) {
+	_, storage, _ := testUserHandler(t, store.User{ID: "admin", Username: "admin", Role: "admin", Enabled: true})
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Minute)
+	key := make([]byte, 32)
+	token, err := security.Encrypt(key, "test-node-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := storage.SaveNode(ctx, store.Node{ID: "node", Name: "node", Endpoint: "http://node.test", TokenEncrypted: token, State: "online", CreatedAt: now, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	first := now.Add(-time.Minute)
+	schedule := store.TransferSchedule{ID: "schedule-test", Label: "Test", AccountID: "automation", CredentialID: "credential",
+		DestinationNodeID: "node", Request: []byte("{}"), Cron: "* * * * *", Timezone: "UTC", Enabled: true, NextAt: first.Unix()}
+	if err := storage.CreateSchedule(ctx, schedule); err != nil {
+		t.Fatal(err)
+	}
+	run := store.TransferScheduleRun{ID: "run-first", ScheduleID: schedule.ID, JobID: "job-first", ScheduledAt: first.Unix(), State: "submitted", UpdatedAt: first.Unix()}
+	if err := storage.ClaimScheduleSlot(ctx, schedule, run, now); err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		id := strings.TrimPrefix(request.URL.Path, "/api/v1/jobs/")
+		body := fmt.Sprintf(`{"job_id":%q,"state":"completed"}`, id)
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
+	s, _ := newServerHandler(config.Config{EncryptionKey: key}, storage, slog.New(slog.NewTextHandler(io.Discard, nil)), client)
+	s.transferScheduleTick(ctx, now)
+	runs, err := storage.ScheduleRuns(ctx, schedule.ID)
+	if err != nil || len(runs) != 2 || runs[1].State != "completed" || runs[0].State != "completed" {
+		t.Fatalf("scheduled runs: %+v %v", runs, err)
 	}
 }
 

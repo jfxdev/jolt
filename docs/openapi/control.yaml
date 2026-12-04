@@ -63,8 +63,10 @@ paths:
   /api/v1/control-tower/upload-requests:
     get:
       summary: List incoming file links visible to the current operator
+      parameters:
+        - {name: offset, in: query, schema: {type: integer, minimum: 0, default: 0}}
       responses:
-        "200": {description: Links and target locations}
+        "200": {description: Links and target locations with active links first. Use next_offset to continue until it is zero.}
     post:
       summary: Create a revocable external link for sending files
       description: Send node_id, mount_id, path and label. Optional review defaults to true. Optional max_bytes, max_files and expires_in_hours specify the submission limits.

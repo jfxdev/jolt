@@ -80,6 +80,24 @@ func TestStagedUploadIsPrivateUntilPublication(t *testing.T) {
 	call(http.MethodPatch, base, "abc", http.StatusConflict)
 	call(http.MethodPost, base+"/publish", "", http.StatusCreated)
 	call(http.MethodPost, base+"/publish", "", http.StatusCreated)
+	completed, err := storage.GetUploadSession(ctx, "upl_test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	completed.ExpiresAt = time.Now().Add(-time.Hour)
+	for _, current := range []string{"completed", "publishing"} {
+		completed.State = current
+		if err := storage.UpdateUploadSession(ctx, completed); err != nil {
+			t.Fatal(err)
+		}
+		call(http.MethodPost, base+"/publish", "", http.StatusGone)
+		receipt := call(http.MethodGet, base+"/publication", "", http.StatusOK)
+		if !strings.Contains(receipt.Body.String(), completed.PublishChecksum) || !strings.Contains(receipt.Body.String(), `"state":"completed"`) {
+			t.Fatalf("expired %s publication result: %s", current, receipt.Body)
+		}
+	}
+	call(http.MethodDelete, base, "", http.StatusNoContent)
+	call(http.MethodGet, base+"/publication", "", http.StatusNotFound)
 	if bytes, err := os.ReadFile(filepath.Join(root, "notes.txt")); err != nil || string(bytes) != "abc" {
 		t.Fatalf("published file = %q, %v", bytes, err)
 	}

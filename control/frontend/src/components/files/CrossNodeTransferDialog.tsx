@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight } from "lucide-react";
 import { TransferDestinationFolder } from "@/components/files/TransferDestinationFolder";
 import { TransferDestinationPreview } from "@/components/files/TransferDestinationPreview";
@@ -94,7 +94,11 @@ export function CrossNodeTransferDialog({
   const [busy, setBusy] = useState(false);
   const [createdJobId, setCreatedJobId] = useState("");
   const [recipeLabel, setRecipeLabel] = useState("");
-  const [recipeSaved, setRecipeSaved] = useState(false);
+  const [savedRecipe, setSavedRecipe] = useState("");
+  const appliedPreference = useRef("");
+  const preference = preferredDestination
+    ? JSON.stringify([preferredDestination.node_id, preferredDestination.mount_id, preferredDestination.path])
+    : "";
 
   const paths = useMemo(() => entries.map((entry) => entry.path), [entries]);
   const target = targets.find((candidate) => candidate.node_id === targetNodeId);
@@ -104,13 +108,17 @@ export function CrossNodeTransferDialog({
   );
 
   useEffect(() => {
-    if (!open || !mount || !paths.length) return;
+    if (!open) {
+      appliedPreference.current = "";
+      setRecipeLabel("");
+      setSavedRecipe("");
+      return;
+    }
+    if (!mount || !paths.length) return;
     let active = true;
     setBusy(true);
     setPlan(null);
     setCreatedJobId("");
-    setRecipeSaved(false);
-    setRecipeLabel("");
     void api
       .transferTargets(
         nodeId,
@@ -126,7 +134,13 @@ export function CrossNodeTransferDialog({
         const first = destinations.find(
           (candidate) => candidate.available && candidate.mounts.some((item) => item.available),
         ) || destinations[0];
-        setTargetNodeId((current) => preferredDestination?.node_id ?? (destinations.some((candidate) => candidate.node_id === current) ? current : first?.node_id || ""));
+        setTargetNodeId((current) => {
+          if (preferredDestination && appliedPreference.current !== preference &&
+              destinations.some((candidate) => candidate.node_id === preferredDestination.node_id)) {
+            return preferredDestination.node_id;
+          }
+          return destinations.some((candidate) => candidate.node_id === current) ? current : first?.node_id || "";
+        });
       })
       .catch((error) => {
         if (!active) return;
@@ -137,30 +151,27 @@ export function CrossNodeTransferDialog({
     return () => {
       active = false;
     };
-  }, [open, operation, mount, nodeId, paths, handleError, onLimitResolved, discoveryVersion, preferredDestination]);
+  }, [open, operation, mount, nodeId, paths, handleError, onLimitResolved, discoveryVersion, preferredDestination, preference]);
 
   useEffect(() => {
     // Rechecking access after closing the relationship must keep a destination
     // folder that is still covered by the refreshed authorization.
     const selectedMount = target?.mounts.find((item) => transferTargetMountKey(item) === targetMountKey && item.available);
     const withinRoot = (path: string, root: string) => !root || path === root || path.startsWith(`${root}/`);
-    if (!preferredDestination && selectedMount && withinRoot(destinationPath, selectedMount.root_path) && selectedMount.conflict_policies.includes(conflictPolicy)) {
+    const applyPreference = preferredDestination && appliedPreference.current !== preference &&
+      target?.node_id === preferredDestination.node_id;
+    if (!applyPreference && selectedMount && withinRoot(destinationPath, selectedMount.root_path) && selectedMount.conflict_policies.includes(conflictPolicy)) {
       setPlan(null);
       return;
     }
-    const preferredMount = target?.node_id === preferredDestination?.node_id
+    const preferredMount = applyPreference
       ? target?.mounts.find((item) => item.available && item.mount_id === preferredDestination?.mount_id &&
-        withinRoot(preferredDestination.path, item.root_path)) : undefined;
-    if (preferredMount && preferredDestination) {
-      setTargetMountKey(transferTargetMountKey(preferredMount));
+        withinRoot(preferredDestination!.path, item.root_path)) : undefined;
+    if (applyPreference) {
+      appliedPreference.current = preference;
+      setTargetMountKey(preferredMount ? transferTargetMountKey(preferredMount) : "");
       setDestinationPath(preferredDestination.path);
-      setConflictPolicy(preferredMount.conflict_policies.includes("fail") ? "fail" : preferredMount.conflict_policies[0] || "fail");
-      setPlan(null);
-      return;
-    }
-    if (preferredDestination && target?.node_id === preferredDestination.node_id) {
-      setTargetMountKey("");
-      setDestinationPath(preferredDestination.path);
+      setConflictPolicy(preferredMount?.conflict_policies.includes("fail") ? "fail" : preferredMount?.conflict_policies[0] || "fail");
       setPlan(null);
       return;
     }
@@ -171,7 +182,7 @@ export function CrossNodeTransferDialog({
     setPlan(null);
     // Only a discovery response or node change should reset an invalid folder.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [target]);
+  }, [target, preference]);
 
   function selectTargetNode(nextNodeID: string) {
     const nextTarget = targets.find((candidate) => candidate.node_id === nextNodeID);
@@ -212,7 +223,7 @@ export function CrossNodeTransferDialog({
     setBusy(true);
     try {
       await api.saveTransferRecipe(recipeLabel.trim(), target.node_id, transfer);
-      setRecipeSaved(true);
+      setSavedRecipe(JSON.stringify([recipeLabel.trim(), target.node_id, transfer]));
       toast.success("Receita salva.");
     } catch (error) {
       handleError(error);
@@ -220,6 +231,8 @@ export function CrossNodeTransferDialog({
       setBusy(false);
     }
   }
+
+  const recipeSaved = savedRecipe === JSON.stringify([recipeLabel.trim(), target?.node_id, payload()]);
 
   async function preview() {
     if (!target || !payload()) return;
@@ -364,7 +377,7 @@ export function CrossNodeTransferDialog({
             {plan && operation === "copy" && (
               <div className="flex flex-wrap items-end gap-2">
                 <label className="grid flex-1 gap-1 text-sm">Nome da receita
-                  <input className="rounded-md border bg-background px-3 py-2" value={recipeLabel} maxLength={120} onChange={(event) => { setRecipeLabel(event.target.value); setRecipeSaved(false); }} />
+                  <input className="rounded-md border bg-background px-3 py-2" value={recipeLabel} maxLength={120} onChange={(event) => setRecipeLabel(event.target.value)} />
                 </label>
                 <Button type="button" variant="outline" size="sm" disabled={busy || recipeSaved || !recipeLabel.trim()} onClick={() => void saveRecipe()}>{recipeSaved ? "Receita salva" : "Salvar como receita"}</Button>
               </div>

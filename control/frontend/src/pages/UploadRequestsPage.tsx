@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { Copy, Inbox, Link2 } from "lucide-react";
 import { toast } from "sonner";
@@ -19,6 +19,7 @@ const batchNames: Record<string, string> = {
 };
 const fileNames: Record<string, string> = {
   reserved: "Em envio", sealed: "Recebido", published: "Publicado", rejected: "Recusado",
+  publishing: "Publicação em andamento", link_inactive: "Link expirado ou revogado",
   permission_denied: "Permissão alterada", destination_or_content_rejected: "Destino ou conteúdo recusado pelo node",
 };
 
@@ -27,29 +28,46 @@ export default function UploadRequestsPage() {
   const [query] = useSearchParams();
   const folder = { node_id: query.get("node") || "", mount_id: query.get("mount") || "", path: query.get("path") || "" };
   const [links, setLinks] = useState<IncomingLink[]>([]);
+  const [nextOffset, setNextOffset] = useState(0);
+  const linkRequest = useRef(0);
   const [opened, setOpened] = useState(query.get("request") || "");
-  const [batches, setBatches] = useState<IncomingBatch[]>([]);
+  const [batchesByLink, setBatchesByLink] = useState<Record<string, IncomingBatch[]>>({});
+  const batchRequests = useRef(new Map<string, number>());
   const [createdURL, setCreatedURL] = useState("");
   const [busy, setBusy] = useState(false);
   const confirm = useConfirm();
   const handleError = useApiError();
   const enabled = build?.features?.upload_requests === true;
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (offset = 0) => {
     if (!enabled) return;
-    try { setLinks((await api.uploadRequests()).items); }
+    const sequence = ++linkRequest.current;
+    try {
+      const answer = await api.uploadRequests(offset);
+      if (sequence !== linkRequest.current) return;
+      setLinks((current) => offset ? [...current, ...answer.items.filter((link) => !current.some((old) => old.id === link.id))] : answer.items);
+      setNextOffset(answer.next_offset);
+    }
     catch (error) { handleError(error); }
   }, [enabled, handleError]);
 
   useEffect(() => { void load(); }, [load]);
 
+  const loadBatches = useCallback(async (id: string) => {
+    const sequence = (batchRequests.current.get(id) || 0) + 1;
+    batchRequests.current.set(id, sequence);
+    const answer = await api.uploadBatches(id);
+    if (batchRequests.current.get(id) === sequence) {
+      setBatchesByLink((current) => ({ ...current, [id]: answer.items }));
+    }
+  }, []);
+
   useEffect(() => {
     if (!opened || !enabled) return;
     let active = true;
-    setBatches([]);
-    void api.uploadBatches(opened).then((answer) => { if (active) setBatches(answer.items); }).catch((error) => { if (active) handleError(error); });
+    void loadBatches(opened).catch((error) => { if (active) handleError(error); });
     return () => { active = false; };
-  }, [opened, enabled, handleError]);
+  }, [opened, enabled, handleError, loadBatches]);
 
   async function create(data: FormData) {
     setBusy(true);
@@ -82,10 +100,13 @@ export default function UploadRequestsPage() {
     setBusy(true);
     try {
       const result = await api.reviewUploadBatch(link.id, batch.id, action);
-      setBatches((current) => current.map((item) => item.id === batch.id ? result : item));
+      batchRequests.current.set(link.id, (batchRequests.current.get(link.id) || 0) + 1);
+      setBatchesByLink((current) => ({
+        ...current, [link.id]: (current[link.id] || []).map((item) => item.id === batch.id ? result : item),
+      }));
     } catch (error) {
       handleError(error);
-      void api.uploadBatches(link.id).then((answer) => setBatches(answer.items)).catch(() => {});
+      void loadBatches(link.id).catch(() => {});
     } finally { setBusy(false); }
   }
 
@@ -104,7 +125,7 @@ export default function UploadRequestsPage() {
             <label className="grid gap-1 text-sm">Limite total em MiB<Input name="mib" type="number" min="1" max="10240" defaultValue="1024" required /></label>
           </div>
           <label className="flex gap-2 text-sm"><input name="review" type="checkbox" defaultChecked /> Revisar antes de publicar</label>
-          <div><Button size="sm" disabled={busy}><Link2 /> Criar link</Button></div>
+          <div><Button type="submit" size="sm" disabled={busy}><Link2 /> Criar link</Button></div>
         </form>
         {createdURL && <div className="mt-3 flex items-end gap-2 rounded-md border p-3">
           <label className="grid flex-1 gap-1 text-sm">Link para compartilhar<Input readOnly value={createdURL} onFocus={(event) => event.currentTarget.select()} /></label>
@@ -116,6 +137,7 @@ export default function UploadRequestsPage() {
       {enabled && links.length === 0 && !folder.mount_id && <p className="text-sm text-muted-foreground">Abra uma pasta de destino e selecione Receber arquivos.</p>}
       {links.map((link) => {
         const active = !link.revoked_at && link.expires_at * 1000 > Date.now();
+        const batches = batchesByLink[link.id] || [];
         return (
           <Card className="grid gap-3 p-4" key={link.id}>
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -129,7 +151,7 @@ export default function UploadRequestsPage() {
               </div>
             </div>
             {opened === link.id && <div className="grid gap-3">
-              <div><Button size="sm" variant="ghost" onClick={() => void api.uploadBatches(link.id).then((response) => setBatches(response.items)).catch(handleError)}>Atualizar lotes</Button></div>
+              <div><Button size="sm" variant="ghost" onClick={() => void loadBatches(link.id).catch(handleError)}>Atualizar lotes</Button></div>
               {batches.length === 0 && <p className="text-sm text-muted-foreground">Nenhum lote disponível.</p>}
               {batches.map((batch) => <div className="grid gap-2 rounded-md border p-3" key={batch.id}>
                 <h3 className="text-sm font-medium">{batchNames[batch.state] || batch.state}</h3>
@@ -145,6 +167,7 @@ export default function UploadRequestsPage() {
           </Card>
         );
       })}
+      {nextOffset > 0 && <div><Button size="sm" variant="outline" onClick={() => void load(nextOffset)}>Carregar mais links</Button></div>}
     </section>
   );
 }

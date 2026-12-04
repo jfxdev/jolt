@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api } from "@/lib/api";
 import type { ScheduleRun, ScheduleView, ServiceAccount, ServiceAccountToken, TransferRecipe, TransferWindow } from "@/lib/types";
@@ -38,13 +38,27 @@ export function SchedulesPanel({ recipes }: { recipes: TransferRecipe[] }) {
   const [busy, setBusy] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const enabled = user?.role === "admin" && build?.features?.transfer_schedules === true;
-  const load = useCallback(async () => {
+  const scheduleRequest = useRef(0);
+  const load = useCallback(async (quiet = false) => {
     if (!enabled) return;
-    try { setItems((await api.schedules()).items); }
-    catch (error) { handleError(error); }
+    const sequence = ++scheduleRequest.current;
+    try {
+      const answer = await api.schedules();
+      if (sequence === scheduleRequest.current) setItems(answer.items);
+    } catch (error) {
+      if (!quiet && sequence === scheduleRequest.current) handleError(error);
+    }
   }, [enabled, handleError]);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    if (!enabled) return;
+    void load();
+    const timer = window.setInterval(() => void load(true), 15000);
+    return () => {
+      scheduleRequest.current++;
+      window.clearInterval(timer);
+    };
+  }, [enabled, load]);
   useEffect(() => {
     let active = true;
     if (enabled && createOpen) void api.serviceAccounts().then((result) => {

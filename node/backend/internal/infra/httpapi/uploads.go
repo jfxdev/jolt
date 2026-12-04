@@ -382,6 +382,10 @@ func (s *Server) abortUploadSession(w http.ResponseWriter, r *http.Request) {
 // loadUploadSession fetches the session and checks it belongs to the mount in
 // the route, so an upload ID from one mount cannot be replayed against another.
 func (s *Server) loadUploadSession(w http.ResponseWriter, r *http.Request) (entities.UploadSession, bool) {
+	return s.readUploadSession(w, r, false)
+}
+
+func (s *Server) readUploadSession(w http.ResponseWriter, r *http.Request, allowExpired bool) (entities.UploadSession, bool) {
 	session, err := s.store.GetUploadSession(r.Context(), r.PathValue("uploadID"))
 	if err != nil {
 		if errors.Is(err, contracts.ErrNotFound) {
@@ -416,7 +420,7 @@ func (s *Server) loadUploadSession(w http.ResponseWriter, r *http.Request) (enti
 		writeError(w, r, http.StatusNotFound, "upload_not_found", "Upload não encontrado.", nil)
 		return entities.UploadSession{}, false
 	}
-	if !session.ExpiresAt.IsZero() && time.Now().UTC().After(session.ExpiresAt) {
+	if !allowExpired && !session.ExpiresAt.IsZero() && !time.Now().UTC().Before(session.ExpiresAt) {
 		writeError(w, r, http.StatusGone, "upload_expired",
 			"Este upload expirou. Inicie um novo envio.", nil)
 		return entities.UploadSession{}, false

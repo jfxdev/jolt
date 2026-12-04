@@ -41,8 +41,10 @@ estiver ocupado, o arquivo é recusado. O status do lote identifica o que foi
 publicado ou recusado.
 
 Revogar ou expirar um link bloqueia o envio e a publicação de novos arquivos.
-A limpeza dos parciais usa o próximo ciclo do Control Tower ou o prazo da
-sessão no node. A primeira admissão privada usa a versão 9 do envelope YAML
+O node mantém os envios selados e os recibos de publicação até o Control Tower
+registrar o resultado e pedir a limpeza. Assim, um lote interrompido pode ser
+encerrado com os arquivos que já foram publicados. Itens em nodes indisponíveis
+voltam à fila após uma espera. A primeira admissão privada usa a versão 9 do envelope YAML
 cifrado. Para voltar a um node anterior que só entende até a versão 8, faça
 restore de um snapshot anterior à primeira admissão privada.
 

@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jfxdev/jolt/control/internal/store"
 )
@@ -71,8 +72,12 @@ func readShortcut(w http.ResponseWriter, r *http.Request) (folderShortcutInput, 
 		return input, false
 	}
 	input.Label = strings.TrimSpace(input.Label)
-	if !normalizeFolder(&input.folderLocation) || len(input.Label) > 160 {
+	if !normalizeFolder(&input.folderLocation) {
 		writeError(w, r, http.StatusBadRequest, "invalid_folder", "Informe um node, mount e caminho válidos.")
+		return input, false
+	}
+	if utf8.RuneCountInString(input.Label) > 160 {
+		writeError(w, r, http.StatusBadRequest, "label_too_long", "Use até 160 caracteres no nome do favorito.")
 		return input, false
 	}
 	return input, true
@@ -94,7 +99,7 @@ func (s *Server) putFolderShortcut(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusBadRequest, "label_required", "Informe o nome do favorito.")
 		return
 	}
-	item := store.FolderShortcut{NodeID: input.NodeID, MountID: input.MountID, Path: input.Path, Label: input.Label, VisitedAt: time.Now().UTC().Format(time.RFC3339Nano)}
+	item := store.FolderShortcut{NodeID: input.NodeID, MountID: input.MountID, Path: input.Path, Label: input.Label, VisitedAt: time.Now().UTC().Format(store.FolderVisitTimeFormat)}
 	if err := s.store.PutFolderShortcut(r.Context(), currentUser(r).ID, item, input.Visit); err != nil {
 		s.fail(w, r, err)
 		return

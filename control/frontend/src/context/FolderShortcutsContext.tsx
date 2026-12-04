@@ -24,11 +24,11 @@ export function FolderShortcutsProvider({ children }: {children: ReactNode}) {
   const lastVisit = useRef<FolderLocation | null>(null);
   const refresh = useCallback(async () => {
     const request = ++sequence.current;
-    const answer = await api.folderShortcuts().catch(() => null);
-    if (request === sequence.current) setItems(answer?.items || []);
+    const answer = await api.folderShortcuts();
+    if (request === sequence.current) setItems(answer.items);
   }, []);
   useEffect(() => {
-    void refresh();
+    void refresh().catch(() => {});
     return () => { sequence.current++; };
   }, [refresh]);
   const visit = useCallback((folder: FolderLocation) => {

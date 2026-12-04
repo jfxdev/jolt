@@ -153,6 +153,12 @@ func (s *Store) ScheduleRun(ctx context.Context, id string) (TransferScheduleRun
 	return scanScheduleRun(s.db.QueryRowContext(ctx, `SELECT `+runFields+` FROM transfer_schedule_runs WHERE id=?`, id))
 }
 
+func (s *Store) ActiveScheduleRun(ctx context.Context, id string) (TransferScheduleRun, error) {
+	return scanScheduleRun(s.db.QueryRowContext(ctx, `SELECT `+runFields+` FROM transfer_schedule_runs
+		WHERE schedule_id=? AND state IN ('dispatching','pending_approval','submitted')
+		ORDER BY scheduled_at DESC LIMIT 1`, id))
+}
+
 func (s *Store) ScheduleRuns(ctx context.Context, scheduleID string) ([]TransferScheduleRun, error) {
 	query := `SELECT ` + runFields + ` FROM transfer_schedule_runs WHERE schedule_id=? ORDER BY scheduled_at DESC LIMIT 100`
 	args := []any{scheduleID}

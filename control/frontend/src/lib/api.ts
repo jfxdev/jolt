@@ -159,7 +159,7 @@ export const api = {
   createSchedule: (input: ScheduleInput) => request<ScheduleView>(schedules, { method: "POST", body: JSON.stringify(input) }),
   setScheduleEnabled: (id: string, enabled: boolean) => request<ScheduleView>(`${schedules}/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify({ enabled }) }),
   scheduleRuns: (id: string) => request<ListResponse<ScheduleRun>>(`${schedules}/${encodeURIComponent(id)}/runs`),
-  uploadRequests: () => request<ListResponse<IncomingLink>>(incomingLinks),
+  uploadRequests: (offset = 0) => request<ListResponse<IncomingLink> & { next_offset: number }>(`${incomingLinks}?offset=${offset}`),
   createUploadRequest: (input: FolderLocation & { label: string; review: boolean; max_bytes: number; max_files: number; expires_in_hours: number }) =>
     request<{ request: IncomingLink; url: string }>(incomingLinks, { method: "POST", body: JSON.stringify(input) }),
   revokeUploadRequest: (id: string) => request(`${incomingLinks}/${encodeURIComponent(id)}`, { method: "DELETE" }),
@@ -219,13 +219,14 @@ export const api = {
   beginRootRotation: () => request<{ bundle_version: number }>("/api/v1/control-tower/crypto/ca/root/rotate", { method: "POST" }),
   promoteRoot: (force = false) =>
     request<{ bundle_version: number }>("/api/v1/control-tower/crypto/ca/root/promote", { method: "POST", body: JSON.stringify({ force }) }),
-  pendingOperations: (options: { state?: string; mine?: boolean } = {}) => {
+  pendingOperations: (options: { state?: string; mine?: boolean } = {}, signal?: AbortSignal) => {
     const query = new URLSearchParams();
     if (options.state) query.set("state", options.state);
     if (options.mine) query.set("mine", "true");
     const text = query.toString();
     return request<ListResponse<PendingOperation>>(
       `/api/v1/control-tower/pending-operations${text ? `?${text}` : ""}`,
+      { signal },
     );
   },
   approvePendingOperation: (id: string, acknowledgeSelfApproval: boolean) =>

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link, useLocation, useParams, useSearchParams } from "react-router-dom";
+import { Link, useParams, useSearchParams } from "react-router-dom";
 import { ArrowUpDown, ChartColumn, Copy, FolderArchive, MoreHorizontal, MoveRight, Trash2, Columns2, Search, Inbox } from "lucide-react";
 import { api } from "@/lib/api";
 import { fileEntryDisplayName, safeDisplayName } from "@/lib/display-name";
@@ -57,8 +57,7 @@ type TransferSelection = {
 
 export default function FileBrowserPage() {
   const { mountId } = useParams();
-  const [routeQuery] = useSearchParams();
-  const locationKey = useLocation().key;
+  const [routeQuery, setRouteQuery] = useSearchParams();
   const { visit } = useFolderShortcuts();
   const mobile = useIsMobile();
   const build = useBuildInfo();
@@ -90,6 +89,11 @@ export default function FileBrowserPage() {
   const [currentPath, setCurrentPath] = useState("");
   const sourceFolder = useMemo(() => ({ node_id: nodeId, mount_id: mountId || "", path: currentPath }), [nodeId, mountId, currentPath]);
   const routePath = routeQuery.get("path") || "";
+  const routeKey = JSON.stringify([nodeId, mountId, routePath]);
+  const currentRoute = useRef({ key: routeKey, path: routePath });
+  const readyRoute = useRef("");
+  const lastMount = useRef("");
+  currentRoute.current = { key: routeKey, path: routePath };
   const [files, setFiles] = useState<FileEntry[]>([]);
   const [diskUsageMode, setDiskUsageMode] = useState(false);
   const [diskUsage, setDiskUsage] = useState<DiskUsageResponse | null>(null);
@@ -127,12 +131,18 @@ export default function FileBrowserPage() {
   }, [mountPolicyPath, currentPath]);
   const editorMountID = mount?.mount_id;
 
-  // An upload can outlive the folder it started in, so completion refreshes
-  // whatever folder is on screen rather than the one captured at start.
-  const currentPathRef = useRef(currentPath);
-  useEffect(() => {
-    currentPathRef.current = currentPath;
-  }, [currentPath]);
+  function refreshDirectory() {
+    const route = currentRoute.current;
+    if (readyRoute.current === route.key) return loadDirectoryRef.current(route.path, false);
+  }
+
+  function openFolder(path: string) {
+    if (path === routePath) return;
+    const next = new URLSearchParams(routeQuery);
+    if (path) next.set("path", path);
+    else next.delete("path");
+    setRouteQuery(next);
+  }
 
   const { uploads, start: startUpload, cancel, retry, replace, dismiss, reselect, recoveryError, refreshSessions } =
     useResumableUploads({
@@ -141,7 +151,7 @@ export default function FileBrowserPage() {
       destinationLabel: [node?.name, mount?.name].filter(Boolean).join(" / "),
       onFinished: async () => {
         await Promise.all([
-          loadDirectoryRef.current(currentPathRef.current),
+          refreshDirectory(),
           refreshJobs(),
         ]);
       },
@@ -149,10 +159,11 @@ export default function FileBrowserPage() {
     });
 
   const loadFiles = useCallback(
-    async (path: string, after = "") => {
+    async (path: string, after = "", recordVisit = false) => {
       if (!mountId) return;
       const sequence = ++listingSequence.current;
       const target = `${nodeId}:${mountId}`;
+      const route = currentRoute.current.key;
       setLoading(true);
       // Navigating away invalidates a search in flight for the old folder.
       searchSequence.current += 1;
@@ -160,7 +171,7 @@ export default function FileBrowserPage() {
       setSearching(false);
       try {
         const result = await api.files(nodeId, mountId, path, after);
-        if (sequence !== listingSequence.current || targetRef.current !== target) return;
+        if (sequence !== listingSequence.current || targetRef.current !== target || currentRoute.current.key !== route) return;
         setFiles(previous => {
           if (!after) return result.items || [];
           const seen = new Set(previous.map(item => item.path));
@@ -169,7 +180,7 @@ export default function FileBrowserPage() {
         setNextAfter(result.next_after || "");
         if (!after) {
           setSelectedEntries([]);
-          visit({ node_id: nodeId, mount_id: mountId, path });
+          if (recordVisit) visit({ node_id: nodeId, mount_id: mountId, path });
         }
         setCurrentPath(path);
       } catch (error) {
@@ -182,34 +193,36 @@ export default function FileBrowserPage() {
   );
 
   const loadDiskUsage = useCallback(
-    async (path: string) => {
+    async (path: string, recordVisit = false) => {
       if (!mountId) return;
       const sequence = ++listingSequence.current;
       const target = `${nodeId}:${mountId}`;
+      const route = currentRoute.current.key;
       setLoading(true);
       searchSequence.current += 1;
       setSearchResult(null);
       setSearching(false);
       try {
         const result = await api.diskUsage(nodeId, mountId, path);
-        if (sequence !== listingSequence.current || targetRef.current !== target) return;
+        if (sequence !== listingSequence.current || targetRef.current !== target || currentRoute.current.key !== route) return;
         setDiskUsage(result);
         setNextAfter("");
         setSelectedEntries([]);
         setCurrentPath(path);
+        if (recordVisit) visit({ node_id: nodeId, mount_id: mountId, path });
       } catch (error) {
         if (sequence === listingSequence.current && targetRef.current === target) handleError(error);
       } finally {
         if (sequence === listingSequence.current && targetRef.current === target) setLoading(false);
       }
     },
-    [nodeId, mountId, handleError],
+    [nodeId, mountId, handleError, visit],
   );
 
   const loadDirectory = useCallback(
-    async (path: string, after = "") => {
-      if (diskUsageMode && !after) await loadDiskUsage(path);
-      else await loadFiles(path, after);
+    async (path: string, recordVisit: boolean) => {
+      if (diskUsageMode) await loadDiskUsage(path, recordVisit);
+      else await loadFiles(path, "", recordVisit);
     },
     [diskUsageMode, loadDiskUsage, loadFiles],
   );
@@ -223,8 +236,13 @@ export default function FileBrowserPage() {
   useEffect(() => {
     listingSequence.current++;
     searchSequence.current++;
-    setFiles([]); setNextAfter(""); setSelectedEntries([]); setCurrentPath("");
-    setDiskUsageMode(false); setDiskUsage(null);
+    readyRoute.current = "";
+    setLoading(false); setSearching(false);
+    setFiles([]); setNextAfter(""); setSelectedEntries([]); setCurrentPath(routePath);
+    const sameMount = lastMount.current === targetRef.current;
+    lastMount.current = targetRef.current;
+    if (!sameMount) setDiskUsageMode(false);
+    setDiskUsage(null);
     setPreview(null); setEditor(null); setSharing(null); setTransfer(null); setSearchResult(null);
     if (!mount) return;
     let active = true;
@@ -232,14 +250,16 @@ export default function FileBrowserPage() {
       const path = `nodes/${nodeId}/files/mounts/${mount.mount_id}${routePath ? `/${routePath}` : ""}`;
       await loadPermissions([path]);
       if (!active) return;
-      if (hasPermissionNow(path, "list")) await loadFiles(routePath);
-      else setFiles([]);
+      if (!hasPermissionNow(path, "list")) return;
+      if (sameMount) await loadDirectory(routePath, true);
+      else await loadFiles(routePath, "", true);
+      if (active && currentRoute.current.key === routeKey) readyRoute.current = routeKey;
     })();
     return () => {
       active = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [nodeId, mount?.mount_id, routePath, locationKey]);
+  }, [nodeId, mount?.mount_id, routePath]);
 
   // Permissions for the folder being viewed are loaded as the user navigates,
   // so a subpath rule that narrows or widens access is reflected in the UI.
@@ -279,7 +299,7 @@ export default function FileBrowserPage() {
 
   async function downloadEntry(entry: FileEntry) {
     if (entry.type === "directory") {
-      await loadDirectory(entry.path);
+      openFolder(entry.path);
     } else {
       if (!hasPermission(filePolicyPath, "read")) {
         toast.error("A policy atual não permite baixar arquivos desta pasta.");
@@ -390,7 +410,7 @@ export default function FileBrowserPage() {
     async (entry: FileEntry, content: string) => {
       if (!editorMountID) throw new Error("Mount não encontrado.");
       await api.saveEditorContent(nodeId, editorMountID, entry.path, content);
-      await Promise.all([loadDirectory(currentPath), refreshJobs()]);
+      await Promise.all([refreshDirectory(), refreshJobs()]);
       toast.success("Arquivo salvo.");
     },
     [currentPath, editorMountID, loadDirectory, nodeId, refreshJobs],
@@ -404,7 +424,7 @@ export default function FileBrowserPage() {
     try {
       await api.mkdir(nodeId, mount.mount_id, path);
       setNewDirectory("");
-      await Promise.all([loadDirectory(currentPath), refreshJobs()]);
+      await Promise.all([refreshDirectory(), refreshJobs()]);
       toast.success("Pasta criada.");
     } catch (error) {
       handleError(error);
@@ -455,7 +475,7 @@ export default function FileBrowserPage() {
       });
       if (!approved) return true;
       await api.confirmDestructive(nodeId, mount.mount_id, plan.plan_id, plan.token);
-      await Promise.all([loadDirectory(currentPath), refreshJobs()]);
+      await Promise.all([refreshDirectory(), refreshJobs()]);
       toast.success(trashDays(mount) ? "A pasta será movida para a lixeira. Acompanhe nos jobs." : "Remoção iniciada. Acompanhe o andamento nos jobs.");
     } catch (error) {
       handleError(error);
@@ -489,7 +509,7 @@ export default function FileBrowserPage() {
         toast.info(pendingToast(pending));
         return;
       }
-      await Promise.all([loadDirectory(currentPath), refreshJobs()]);
+      await Promise.all([refreshDirectory(), refreshJobs()]);
       toast.success(removedNotice(mount));
     } catch (error) {
       handleError(error);
@@ -535,7 +555,7 @@ export default function FileBrowserPage() {
                 {index > 0 && <BreadcrumbSeparator />}
                 <button
                   className="transition-colors hover:text-foreground"
-                  onClick={() => void loadDirectory(crumb.path)}
+                  onClick={() => openFolder(crumb.path)}
                 >
                   {crumb.label}
                 </button>
@@ -723,7 +743,7 @@ export default function FileBrowserPage() {
         canRestore={canCreate}
         canPurge={hasPermission(filePolicyPath, "delete")}
         onClose={() => setTrashOpen(false)}
-        onRestored={() => void loadDirectory(currentPath)}
+        onRestored={() => void refreshDirectory()}
       />
       <ShareDialog
         entry={sharing}

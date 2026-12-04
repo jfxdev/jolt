@@ -52,9 +52,16 @@ test("cross-node search, comparison, scheduled copy and reviewed external upload
   await expect(page.getByRole("link", {name, exact: true})).toBeVisible();
 
   await page.goto(`/nodes/${nodeA}/mounts/files`);
+  expect((await page.request.put(`${control}/folder-shortcuts`, {
+    data: {node_id: nodeB, mount_id: "files", path: "", label: `Destino ${name}`},
+  })).status()).toBe(204);
+  await page.reload();
   await page.getByRole("button", {name: /Dois painéis|Escolher destino/}).click();
-  await page.getByRole("combobox", {name: "Node de destino", exact: true}).selectOption(nodeB);
-  await page.getByRole("combobox", {name: "Mount de destino", exact: true}).selectOption("files");
+  const shortcuts = page.getByRole("combobox", {name: "Atalhos de destino", exact: true});
+  const options = shortcuts.getByRole("option").filter({hasText: `Destino ${name}`});
+  await shortcuts.selectOption({value: await options.getAttribute("value") || ""});
+  await expect(page.getByRole("button", {name: "Comparar pastas", exact: true})).toBeEnabled();
+  await shortcuts.selectOption({value: await options.getAttribute("value") || ""});
   await page.getByRole("button", {name: "Comparar pastas", exact: true}).click();
   await page.getByRole("checkbox", {name: `Selecionar ${name}`, exact: true}).check();
   await page.getByRole("button", {name: "Copiar seleção", exact: true}).click();
@@ -73,9 +80,13 @@ test("cross-node search, comparison, scheduled copy and reviewed external upload
   const scheduleURL = `${control}/transfer-schedules/${result.schedule.id}`;
 
   const incoming = `external-${name}`;
-  const linkResponse = await page.request.post(`${control}/upload-requests`, {
-    data: {node_id: nodeB, mount_id: "files", path: "", label: incoming, max_bytes: 10000, max_files: 2},
-  });
+  await page.goto(`/upload-requests?${new URLSearchParams({node: nodeB, mount: "files"})}`);
+  await page.getByLabel("Nome visível ao remetente").fill(incoming);
+  const [linkResponse] = await Promise.all([
+    page.waitForResponse((response) =>
+      new URL(response.url()).pathname === `${control}/upload-requests` && response.request().method() === "POST"),
+    page.getByRole("button", {name: "Criar link", exact: true}).click(),
+  ]);
   // The response contains a bearer secret. Check status before examining the body.
   expect(linkResponse.status()).toBe(201);
   const link = await linkResponse.json();
@@ -101,10 +112,8 @@ test("cross-node search, comparison, scheduled copy and reviewed external upload
   try {
     await expect.poll(async () => {
       const response = await json(await page.request.get(`${scheduleURL}/runs`), 200);
-      const current = response.items[0];
-      if (current?.state === "failed") throw new Error(`Schedule failed: ${current.reason}`);
-      return current?.state || "waiting";
-    }, {timeout: 100_000}).toBe("completed");
+      return response.items.some((run: {state: string}) => run.state === "completed");
+    }, {timeout: 100_000}).toBe(true);
     expect(await (await page.request.get(`${dest}/content?path=${encodeURIComponent(name)}`)).text()).toBe("scheduled content");
     await page.getByRole("button", {name: /^Operações:/}).click();
     await expect(page.getByRole("heading", {name: "Central de operações"})).toBeVisible();

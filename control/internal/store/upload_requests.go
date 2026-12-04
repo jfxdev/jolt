@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 )
 
 var ErrUploadRequestQuota = errors.New("upload request quota exceeded")
@@ -47,6 +48,35 @@ const uploadRequestFields = "id,token_hash,owner_id,node_id,mount_id,path,label,
 const uploadBatchFields = "id,request_id,key_hash,state,created_at"
 const uploadFileFields = "id,batch_id,name,size,state,checksum,reason,cleaned"
 
+func (s *Store) migrateUploadCleanup() error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	_, err = tx.Exec(`ALTER TABLE upload_request_files ADD COLUMN cleanup_after INTEGER NOT NULL DEFAULT 0`)
+	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+			return nil
+		}
+		return err
+	}
+	// Older Control Towers recorded publication only after the node replied.
+	// Treat their sealed files as potentially published until reconciled.
+	_, err = tx.Exec(`UPDATE upload_request_files SET state='publishing',cleaned=0
+		WHERE state='sealed' AND batch_id IN (SELECT id FROM upload_request_batches WHERE state='publishing')`)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(`UPDATE upload_request_files SET state='rejected',reason='link_inactive'
+		WHERE cleaned=1 AND state IN ('reserved','sealed')
+		AND batch_id IN (SELECT id FROM upload_request_batches WHERE state IN ('uploading','pending_review','publishing'))`)
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func scanUploadRequest(row interface{ Scan(...any) error }) (UploadRequest, error) {
 	var item UploadRequest
 	err := row.Scan(&item.ID, &item.TokenHash, &item.OwnerID, &item.NodeID, &item.MountID, &item.Path, &item.Label, &item.Review, &item.MaxBytes, &item.MaxFiles, &item.ExpiresAt, &item.RevokedAt)
@@ -75,14 +105,15 @@ func (s *Store) UploadRequest(ctx context.Context, id string) (UploadRequest, er
 func (s *Store) UploadRequestByToken(ctx context.Context, digest string) (UploadRequest, error) {
 	return scanUploadRequest(s.db.QueryRowContext(ctx, `SELECT `+uploadRequestFields+` FROM upload_requests WHERE token_hash=?`, digest))
 }
-func (s *Store) UploadRequests(ctx context.Context, owner string) ([]UploadRequest, error) {
+func (s *Store) UploadRequests(ctx context.Context, owner string, now int64, offset, limit int) ([]UploadRequest, error) {
 	query := `SELECT ` + uploadRequestFields + ` FROM upload_requests`
 	var args []any
 	if owner != "" {
 		query += " WHERE owner_id=?"
 		args = append(args, owner)
 	}
-	rows, err := s.db.QueryContext(ctx, query+" ORDER BY expires_at DESC,id DESC LIMIT 100", args...)
+	args = append(args, now, limit, offset)
+	rows, err := s.db.QueryContext(ctx, query+" ORDER BY (revoked_at=0 AND expires_at>?) DESC,expires_at DESC,id DESC LIMIT ? OFFSET ?", args...)
 	if err != nil {
 		return nil, err
 	}
@@ -121,15 +152,25 @@ func readUploadFiles(ctx context.Context, db interface {
 	return items, rows.Err()
 }
 func (s *Store) UploadBatch(ctx context.Context, id, requestID string) (UploadRequestBatch, error) {
-	item, err := scanUploadBatch(s.db.QueryRowContext(ctx, `SELECT `+uploadBatchFields+` FROM upload_request_batches WHERE id=? AND request_id=?`, id, requestID))
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return UploadRequestBatch{}, err
+	}
+	defer tx.Rollback()
+	item, err := scanUploadBatch(tx.QueryRowContext(ctx, `SELECT `+uploadBatchFields+` FROM upload_request_batches WHERE id=? AND request_id=?`, id, requestID))
 	if err != nil {
 		return item, err
 	}
-	item.Files, err = readUploadFiles(ctx, s.db, id)
+	item.Files, err = readUploadFiles(ctx, tx, id)
 	return item, err
 }
 func (s *Store) UploadBatches(ctx context.Context, requestID string) ([]UploadRequestBatch, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+uploadBatchFields+` FROM upload_request_batches WHERE request_id=? ORDER BY created_at DESC,id DESC LIMIT 100`, requestID)
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, `SELECT `+uploadBatchFields+` FROM upload_request_batches WHERE request_id=? ORDER BY created_at DESC,id DESC LIMIT 100`, requestID)
 	if err != nil {
 		return nil, err
 	}
@@ -148,7 +189,7 @@ func (s *Store) UploadBatches(ctx context.Context, requestID string) ([]UploadRe
 		return nil, err
 	}
 	for index := range items {
-		items[index].Files, err = readUploadFiles(ctx, s.db, items[index].ID)
+		items[index].Files, err = readUploadFiles(ctx, tx, items[index].ID)
 		if err != nil {
 			return nil, err
 		}
@@ -226,13 +267,17 @@ func (s *Store) UpdateUploadRequestFile(ctx context.Context, file UploadRequestF
 	return err
 }
 
-type UploadCleanupItem struct{ RequestID, BatchID, FileID, NodeID, MountID string }
+type UploadCleanupItem struct {
+	RequestID, BatchID, NodeID, MountID string
+	FileID                              string
+}
 
 func (s *Store) UploadCleanup(ctx context.Context, now int64) ([]UploadCleanupItem, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT r.id,b.id,f.id,r.node_id,r.mount_id
+	rows, err := s.db.QueryContext(ctx, `SELECT r.id,b.id,r.node_id,r.mount_id,f.id
 		FROM upload_request_files f JOIN upload_request_batches b ON f.batch_id=b.id JOIN upload_requests r ON b.request_id=r.id
-		WHERE f.cleaned=0 AND f.state<>'published' AND (r.revoked_at>0 OR r.expires_at<=? OR b.state='rejected' OR f.state='rejected')
-		ORDER BY b.created_at LIMIT 100`, now)
+		WHERE f.cleaned=0 AND f.cleanup_after<=? AND
+		(f.state IN ('published','rejected') OR r.revoked_at>0 OR r.expires_at<=? OR b.state='rejected')
+		ORDER BY f.cleanup_after,b.created_at,f.id LIMIT 100`, now, now)
 	if err != nil {
 		return nil, err
 	}
@@ -240,15 +285,26 @@ func (s *Store) UploadCleanup(ctx context.Context, now int64) ([]UploadCleanupIt
 	items := make([]UploadCleanupItem, 0)
 	for rows.Next() {
 		var item UploadCleanupItem
-		if err := rows.Scan(&item.RequestID, &item.BatchID, &item.FileID, &item.NodeID, &item.MountID); err != nil {
+		if err := rows.Scan(&item.RequestID, &item.BatchID, &item.NodeID, &item.MountID, &item.FileID); err != nil {
 			return nil, err
 		}
 		items = append(items, item)
 	}
 	return items, rows.Err()
 }
-func (s *Store) RecordUploadCleanup(ctx context.Context, id string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE upload_request_files SET cleaned=1 WHERE id=?`, id)
+func (s *Store) RecordUploadCleanup(ctx context.Context, id string, retryAt int64) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE upload_request_files SET cleaned=?,cleanup_after=? WHERE id=?`, retryAt == 0, retryAt, id)
+	return err
+}
+
+func (s *Store) FinalizeExpiredUploadBatches(ctx context.Context, now int64) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE upload_request_batches AS batch SET state=CASE
+		WHEN NOT EXISTS (SELECT 1 FROM upload_request_files f WHERE f.batch_id=batch.id AND f.state='published') THEN 'rejected'
+		WHEN EXISTS (SELECT 1 FROM upload_request_files f WHERE f.batch_id=batch.id AND f.state='rejected') THEN 'partially_published'
+		ELSE 'published' END
+		WHERE batch.state IN ('uploading','pending_review','publishing')
+		AND EXISTS (SELECT 1 FROM upload_requests r WHERE r.id=batch.request_id AND (r.revoked_at>0 OR r.expires_at<=?))
+		AND NOT EXISTS (SELECT 1 FROM upload_request_files f WHERE f.batch_id=batch.id AND f.state NOT IN ('published','rejected'))`, now)
 	return err
 }
 

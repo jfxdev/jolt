@@ -440,6 +440,23 @@ func (s *Service) List(ctx context.Context, limit int) ([]entities.Job, error) {
 	return s.store.ListJobs(ctx, limit)
 }
 
+func (s *Service) ListObservations(ctx context.Context, state, before string, limit int) ([]entities.Job, string, error) {
+	if state != "running" && state != "waiting_user_decision" && state != "failed" {
+		return nil, "", ErrInvalid
+	}
+	if before != "" {
+		at, id, ok := strings.Cut(before, "|")
+		_, err := time.Parse("2006-01-02T15:04:05.000000000Z", at)
+		if !ok || id == "" || err != nil {
+			return nil, "", ErrInvalid
+		}
+	}
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	return s.store.ListJobObservations(ctx, state, before, time.Now().Add(-10*time.Minute), limit)
+}
+
 func (s *Service) Get(ctx context.Context, id string) (entities.Job, error) {
 	j, err := s.store.GetJob(ctx, id)
 	if errors.Is(err, contracts.ErrNotFound) {

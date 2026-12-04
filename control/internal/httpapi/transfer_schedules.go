@@ -346,10 +346,12 @@ func (s *Server) transferScheduleTick(ctx context.Context, now time.Time) {
 		s.log.Warn("list due transfer schedules", "error", err)
 		return
 	}
-	for _, item := range items {
+	checked := make([]string, len(items))
+	runFileQueries(len(items), func(index int) {
+		item := items[index]
 		spec, err := parseTransferCron(item)
 		if err != nil {
-			continue
+			return
 		}
 		slot := time.Unix(item.NextAt, 0)
 		state, reason := "dispatching", ""
@@ -360,7 +362,20 @@ func (s *Server) transferScheduleTick(ctx context.Context, now time.Time) {
 		}
 		if next.IsZero() {
 			_ = s.store.SetScheduleEnabled(ctx, item.ID, false, now)
-			continue
+			return
+		}
+		if state == "dispatching" {
+			active, err := s.store.ActiveScheduleRun(ctx, item.ID)
+			switch {
+			case err == nil:
+				if !s.reconcileScheduledRun(ctx, item, active, now) {
+					return
+				}
+				checked[index] = active.ID
+			case !errors.Is(err, store.ErrNotFound):
+				s.log.Warn("read previous scheduled transfer", "error", err)
+				return
+			}
 		}
 		runID := item.ID + "-" + strconv.FormatInt(slot.Unix(), 10)
 		run := store.TransferScheduleRun{ID: runID, ScheduleID: item.ID, ScheduledAt: slot.Unix(), State: state, Reason: reason, UpdatedAt: now.Unix()}
@@ -371,6 +386,12 @@ func (s *Server) transferScheduleTick(ctx context.Context, now time.Time) {
 		} else if stored, err := s.store.ScheduleRun(ctx, run.ID); err == nil && stored.State == "skipped" {
 			s.registry.Inc("jolt_control_transfer_schedule_outcomes_total", stored.State)
 		}
+	})
+	reconciled := make(map[string]bool, len(checked))
+	for _, id := range checked {
+		if id != "" {
+			reconciled[id] = true
+		}
 	}
 	runs, err := s.store.ScheduleRuns(ctx, "")
 	if err != nil {
@@ -378,25 +399,40 @@ func (s *Server) transferScheduleTick(ctx context.Context, now time.Time) {
 		return
 	}
 	runFileQueries(len(runs), func(index int) {
-		work, cancel := context.WithTimeout(ctx, 12*time.Second)
-		defer cancel()
 		run := runs[index]
-		item, err := s.store.Schedule(work, run.ScheduleID)
+		if reconciled[run.ID] {
+			return
+		}
+		item, err := s.store.Schedule(ctx, run.ScheduleID)
 		if err != nil {
 			return
 		}
-		s.advanceScheduledRun(work, item, &run, now)
-		run.UpdatedAt = now.Unix()
-		if err := s.store.SaveScheduleRun(work, run); err != nil && ctx.Err() == nil {
+		s.reconcileScheduledRun(ctx, item, run, now)
+	})
+}
+
+func (s *Server) reconcileScheduledRun(ctx context.Context, item store.TransferSchedule, run store.TransferScheduleRun, now time.Time) bool {
+	previous := run.State
+	work, cancel := context.WithTimeout(ctx, 12*time.Second)
+	s.advanceScheduledRun(work, item, &run, now)
+	cancel()
+
+	save, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	run.UpdatedAt = now.Unix()
+	if err := s.store.SaveScheduleRun(save, run); err != nil {
+		if ctx.Err() == nil {
 			s.log.Warn("save scheduled transfer run", "error", err)
 		}
-		if runs[index].State != run.State && (finalSignedJobState(run.State) || run.State == "skipped") {
-			s.registry.Inc("jolt_control_transfer_schedule_outcomes_total", run.State)
-		}
-		if run.State == "failed" && run.JobID == "" {
-			s.recordOperationAlert(work, "schedule_failed", item.DestinationNodeID, "", item.ID, run.ID, now)
-		}
-	})
+		return false
+	}
+	if previous != run.State && (finalSignedJobState(run.State) || run.State == "skipped") {
+		s.registry.Inc("jolt_control_transfer_schedule_outcomes_total", run.State)
+	}
+	if run.State == "failed" && run.JobID == "" {
+		s.recordOperationAlert(save, "schedule_failed", item.DestinationNodeID, "", item.ID, run.ID, now)
+	}
+	return true
 }
 
 func (s *Server) advanceScheduledRun(ctx context.Context, item store.TransferSchedule, run *store.TransferScheduleRun, now time.Time) {

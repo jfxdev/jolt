@@ -437,6 +437,12 @@ func sweepUploadSessions(ctx context.Context, store contracts.UploadStore, files
 				if err != nil || !current.ExpiresAt.Before(time.Now().UTC()) {
 					return
 				}
+				// Only Control Tower can acknowledge the outcome of an ingress
+				// session after sealing. Keep both the partial and the receipt
+				// available until it has durably recorded that outcome.
+				if current.IngressID != "" && (current.State == "sealed" || current.State == "publishing" || current.State == "completed") {
+					return
+				}
 				if current.State != "completed" {
 					if err := files.AbortUpload(ctx, current.MountID, current.Destination, current.ID); err != nil {
 						logger.Error("remove expired upload partial", "upload_id", current.ID, "error", err)

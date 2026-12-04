@@ -59,10 +59,16 @@ func readOperationAlerts(rows *sql.Rows) ([]OperationAlert, error) {
 	return alerts, rows.Err()
 }
 
-func (s *Store) OperationAlerts(ctx context.Context, userID string, now int64) ([]OperationAlert, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+operationAlertFields+`,
+func (s *Store) OperationAlerts(ctx context.Context, userID string, now int64, before OperationAlert, limit int) ([]OperationAlert, error) {
+	query := `SELECT ` + operationAlertFields + `,
 		EXISTS(SELECT 1 FROM operation_alert_reads WHERE alert_id=operation_alerts.id AND user_id=?)
-		FROM operation_alerts WHERE created_at>=? ORDER BY created_at DESC,id DESC LIMIT 250`, userID, now-30*24*60*60)
+		FROM operation_alerts WHERE created_at>=?`
+	args := []any{userID, now - 30*24*60*60}
+	if before.ID != "" {
+		query += ` AND (created_at,id)<(?,?)`
+		args = append(args, before.CreatedAt, before.ID)
+	}
+	rows, err := s.db.QueryContext(ctx, query+` ORDER BY created_at DESC,id DESC LIMIT ?`, append(args, limit)...)
 	if err != nil {
 		return nil, err
 	}

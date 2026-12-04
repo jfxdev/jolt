@@ -76,28 +76,41 @@ func (s *Server) listOperationAlerts(w http.ResponseWriter, r *http.Request) {
 	if !requireSession(w, r) {
 		return
 	}
-	alerts, err := s.store.OperationAlerts(r.Context(), currentUser(r).ID, time.Now().Unix())
-	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
 	type alertView struct {
 		store.OperationAlert
 		Link string `json:"link"`
 	}
 	items := make([]alertView, 0)
-	for _, alert := range alerts {
-		if !s.maySeeOperationAlert(r, alert) {
-			continue
+	const limit = 250
+	var before store.OperationAlert
+	user := currentUser(r)
+	now := time.Now().Unix()
+	for len(items) < limit {
+		alerts, err := s.store.OperationAlerts(r.Context(), user.ID, now, before, limit)
+		if err != nil {
+			s.fail(w, r, err)
+			return
 		}
-		if currentUser(r).Role != "admin" {
-			alert.Delivery = ""
+		for _, alert := range alerts {
+			if !s.maySeeOperationAlert(r, alert) {
+				continue
+			}
+			if user.Role != "admin" {
+				alert.Delivery = ""
+			}
+			link := operationAlertLink(alert)
+			if alert.Event == "approval_pending" && !s.transferCapabilityAllowed(r, approvalsResource, "list") {
+				link = "/jobs?approval=" + url.QueryEscape(alert.ResourceID)
+			}
+			items = append(items, alertView{alert, link})
+			if len(items) == limit {
+				break
+			}
 		}
-		link := operationAlertLink(alert)
-		if alert.Event == "approval_pending" && !s.transferCapabilityAllowed(r, approvalsResource, "list") {
-			link = "/jobs?approval=" + url.QueryEscape(alert.ResourceID)
+		if len(alerts) < limit {
+			break
 		}
-		items = append(items, alertView{alert, link})
+		before = alerts[len(alerts)-1]
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
@@ -173,16 +186,36 @@ func (s *Server) collectOperationAlerts(ctx context.Context, now time.Time) {
 	}
 	runFileQueries(len(nodes), func(index int) {
 		node := nodes[index]
-		work, cancel := context.WithTimeout(ctx, 8*time.Second)
-		defer cancel()
-		var body struct {
-			Items []observedNodeJob `json:"items"`
-		}
-		if s.callNodeJSON(work, node, http.MethodGet, "/api/v1/jobs?limit=500", nil, &body, "") != nil {
-			return
-		}
-		for _, job := range body.Items {
-			s.observeOperationJob(work, node.ID, job, now)
+		for index, state := range []string{"running", "waiting_user_decision", "failed"} {
+			before := ""
+			for ctx.Err() == nil {
+				query := url.Values{"limit": {"500"}, "state": {state}, "before": {before}}
+				var body struct {
+					Items      []observedNodeJob `json:"items"`
+					NextBefore string            `json:"next_before"`
+				}
+				work, cancel := context.WithTimeout(ctx, 8*time.Second)
+				err := s.callNodeJSON(work, node, http.MethodGet, "/api/v1/operations/job-observations?"+query.Encode(), nil, &body, "")
+				var nodeError *nodeAPIError
+				legacy := index == 0 && before == "" && errors.As(err, &nodeError) && nodeError.StatusCode == http.StatusNotFound
+				if legacy {
+					err = s.callNodeJSON(work, node, http.MethodGet, "/api/v1/jobs?limit=500", nil, &body, "")
+				}
+				cancel()
+				if err != nil {
+					return
+				}
+				for _, job := range body.Items {
+					s.observeOperationJob(ctx, node.ID, job, now)
+				}
+				if legacy {
+					return
+				}
+				if body.NextBefore == "" || body.NextBefore == before {
+					break
+				}
+				before = body.NextBefore
+			}
 		}
 	})
 }

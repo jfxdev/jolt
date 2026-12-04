@@ -5,7 +5,7 @@ import type { FileEntry, FolderLocation, Mount } from "@/lib/types";
 import { fileEntryDisplayName } from "@/lib/display-name";
 import { usePermissions } from "@/context/PermissionsContext";
 import { useNodes } from "@/context/NodesContext";
-import { useFolderShortcuts } from "@/context/FolderShortcutsContext";
+import { sameFolder, useFolderShortcuts } from "@/context/FolderShortcutsContext";
 import { Button } from "@/components/ui/button";
 
 export function DestinationPanel({ folder, onChange, onCompare, source, onTransfer }: {
@@ -22,6 +22,8 @@ export function DestinationPanel({ folder, onChange, onCompare, source, onTransf
   const [entries, setEntries] = useState<FileEntry[]>([]);
   const [next, setNext] = useState("");
   const [after, setAfter] = useState("");
+  const [pageAttempt, setPageAttempt] = useState(0);
+  const [loadingPage, setLoadingPage] = useState(false);
   const [error, setError] = useState("");
   const [ready, setReady] = useState("");
   const [selected, setSelected] = useState<FileEntry[]>([]);
@@ -45,6 +47,7 @@ export function DestinationPanel({ folder, onChange, onCompare, source, onTransf
   useEffect(() => {
     let active = true;
     if (!folder.mount_id) return;
+    setLoadingPage(true);
     setError("");
     void api.files(folder.node_id, folder.mount_id, folder.path, after).then((result) => {
       if (!active) return;
@@ -53,15 +56,19 @@ export function DestinationPanel({ folder, onChange, onCompare, source, onTransf
       setReady(key);
     }).catch(() => {
       if (active) setError("Não foi possível abrir a pasta de destino.");
+    }).finally(() => {
+      if (active) setLoadingPage(false);
     });
     return () => { active = false; };
-  }, [folder.node_id, folder.mount_id, folder.path, after, key]);
+  }, [folder.node_id, folder.mount_id, folder.path, after, key, pageAttempt]);
 
   function change(nextFolder: FolderLocation) {
+    if (sameFolder(folder, nextFolder)) return;
     setAfter("");
     setSelected([]);
     setReady("");
     setError("");
+    setLoadingPage(false);
     onChange(nextFolder);
   }
 
@@ -82,7 +89,10 @@ export function DestinationPanel({ folder, onChange, onCompare, source, onTransf
       </div>
       {items.length > 0 && (
         <select aria-label="Atalhos de destino" className="min-w-0 rounded-md border bg-background p-2 text-sm" value=""
-          onChange={(event) => { if (event.target.value) change(items[Number(event.target.value) - 1]); }}>
+          onChange={(event) => {
+            const item = items[Number(event.target.value) - 1];
+            if (item) change({ node_id: item.node_id, mount_id: item.mount_id, path: item.path });
+          }}>
           <option value="">Favoritos e recentes</option>
           {items.map((item, index) => <option key={index} value={index + 1}>{item.label || item.path || "/"} · {nodes.find((node) => node.node_id === item.node_id)?.name || item.node_id}</option>)}
         </select>
@@ -118,7 +128,10 @@ export function DestinationPanel({ folder, onChange, onCompare, source, onTransf
             ))}
           </ul>
           {entries.length === 0 && <p className="text-sm text-muted-foreground">Pasta vazia.</p>}
-          {next && <Button variant="outline" size="sm" onClick={() => setAfter(next)}>Carregar mais</Button>}
+          {next && <Button variant="outline" size="sm" disabled={loadingPage} onClick={() => {
+            setAfter(next);
+            setPageAttempt((attempt) => attempt + 1);
+          }}>Carregar mais</Button>}
         </>
       )}
     </section>

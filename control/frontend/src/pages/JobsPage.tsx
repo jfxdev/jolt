@@ -370,8 +370,12 @@ export default function JobsPage({ embedded = false }: { embedded?: boolean }) {
       {(selected || (deepNode && deepJob)) && <JobDetails node={selected?.node || deepNode!} jobId={selected?.job.job_id || deepJob!} open
         key={selected?.job.job_id || deepJob!}
         onClose={() => {
-          if (selected) setSelected(null);
-          else { query.delete("job"); setQuery(query, { replace: true }); }
+          setSelected(null);
+          if (deepJob) {
+            const next = new URLSearchParams(query);
+            next.delete("job");
+            setQuery(next, { replace: true });
+          }
         }}
         onChanged={() => void load()} />}
       {approval && <ApprovalDetails id={approval} onClose={() => { query.delete("approval"); setQuery(query, { replace: true }); }} />}

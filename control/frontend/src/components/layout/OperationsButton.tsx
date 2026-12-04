@@ -36,7 +36,10 @@ export function OperationsButton() {
       });
       tasks.push(async () => {
         try {
-          const response = await api.pendingOperations({ state: "pending", mine: !canReview });
+          const response = await api.pendingOperations(
+            { state: "pending", mine: !canReview },
+            AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]),
+          );
           pending += response.items.length;
         } catch { /* Approvals can be disabled. */ }
       });
@@ -46,9 +49,12 @@ export function OperationsButton() {
           if (!controller.signal.aborted) setUnread(result.items.filter((item) => !item.read).length);
         } catch { /* Job counts are available independently. */ }
       });
-      await runLimited(tasks);
-      if (!controller.signal.aborted) setCounts({ active, pending, partial });
-      loading = false;
+      try {
+        await runLimited(tasks);
+        if (!controller.signal.aborted) setCounts({ active, pending, partial });
+      } finally {
+        loading = false;
+      }
     }
     void poll();
     const timer = window.setInterval(() => void poll(), 15000);

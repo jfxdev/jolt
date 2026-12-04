@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useLocation } from "react-router-dom";
 import { Upload } from "lucide-react";
 import { uploadRequestClient } from "@/lib/api";
 import { formatBytes } from "@/lib/format";
@@ -24,7 +25,11 @@ async function receiptStorageKey(token: string) {
 }
 
 export default function PublicUploadRequestPage() {
-  const token = location.hash.slice(1);
+  const token = useLocation().hash.slice(1);
+  return <UploadReceiver key={token} token={token} />;
+}
+
+function UploadReceiver({ token }: { token: string }) {
   const [metadata, setMetadata] = useState<IncomingLinkMetadata | null>(null);
   const [batch, setBatch] = useState<IncomingBatch | null>(null);
   const [files, setFiles] = useState<File[]>([]);
