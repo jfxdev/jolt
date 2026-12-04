@@ -3,7 +3,7 @@ import type { UploadSession, UploadVerification } from "./types";
 /** Verify every durable byte without reading the whole file into browser RAM. */
 export async function verifyUploadSource(
   file: Blob,
-  session: UploadSession,
+  session: Pick<UploadSession, "size" | "offset">,
   page: (after: number) => Promise<UploadVerification>,
   signal?: AbortSignal,
 ) {

@@ -31,7 +31,7 @@ export interface BuildInfo {
   version: string;
   commit: string;
   build_date: string;
-  features?: { typed_policies?: boolean; approvals?: boolean; managed_tls?: boolean };
+  features?: { typed_policies?: boolean; approvals?: boolean; managed_tls?: boolean; transfer_schedules?: boolean; upload_requests?: boolean };
 }
 
 export interface ServiceAccount {
@@ -155,6 +155,7 @@ export interface PendingOperation {
   resource: string;
   summary: {
     operation?: string;
+    scheduled?: boolean;
     mount_id?: string;
     paths?: string[];
     tree?: boolean;
@@ -272,6 +273,8 @@ export interface Mount {
   mode: MountMode;
   published?: boolean;
   enabled?: boolean;
+  free_bytes?: number;
+  min_free_bytes?: number;
   state?: "available" | "unavailable" | "degraded";
   // Present when deleting here moves the entry to a trash kept for retention_days.
   trash?: { enabled: boolean; retention_days: number };
@@ -327,6 +330,45 @@ export interface Job {
   error?: string;
   created_at?: string;
   completed_at?: string;
+  updated_at?: string;
+  peer_node_id?: string;
+  phase?: string;
+  attempt?: number;
+  correlation_id?: string;
+}
+
+export interface FolderLocation {
+  node_id: string;
+  mount_id: string;
+  path: string;
+}
+
+export interface FolderShortcut extends FolderLocation {
+  label?: string;
+  visited_at?: string;
+}
+
+export interface SearchScopeResult extends FolderLocation {
+  state: string;
+  entries: FileEntry[];
+  scanned: number;
+  truncated: boolean;
+  truncated_reason?: string;
+}
+
+export interface ComparisonRow {
+  path: string;
+  left?: FileEntry;
+  right?: FileEntry;
+  state: string;
+}
+
+export interface TransferRecipe {
+  id: string;
+  label: string;
+  destination_node_id: string;
+  transfer: LogicalTransferRequest;
+  created_at: string;
 }
 
 export interface JobItem {
@@ -777,3 +819,28 @@ export interface Enrollment {
   expires_at: string;
   decided_at?: string;
 }
+
+export interface TransferWindow { day: number; start: string; end: string }
+export interface ScheduleInput {
+  recipe_id: string; label: string; account_id: string; credential_id: string;
+  cron: string; timezone: string; windows: TransferWindow[]; enabled: boolean;
+}
+export interface ScheduleView {
+  schedule: Omit<ScheduleInput, "recipe_id"> & { id: string; destination_node_id: string };
+  next_occurrences: string[];
+}
+export interface ScheduleRun {
+  id: string; state: string; scheduled_at: number; job_id?: string; pending_id?: string; reason?: string;
+}
+export interface OperationAlert {
+  id: string; event: string; created_at: number; read: boolean; link: string; delivery?: string;
+}
+export interface IncomingLink {
+  id: string; label: string; review: boolean; max_bytes: number; max_files: number; expires_at: number;
+  revoked_at?: number; node_id: string; mount_id: string; path: string;
+}
+export interface IncomingBatch {
+  id: string; state: string; created_at: number;
+  files: { id: string; name: string; size: number; state: string; checksum?: string; reason?: string }[];
+}
+export type IncomingLinkMetadata = Pick<IncomingLink, "label" | "review" | "max_bytes" | "max_files" | "expires_at">;

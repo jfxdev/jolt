@@ -322,7 +322,7 @@ func registerNodeMetrics(registry *metrics.Registry, cfg config.Config, uploads 
 		}
 		count := 0
 		for _, session := range sessions {
-			if session.ExpiresAt.After(time.Now().UTC()) {
+			if session.State != "completed" && session.ExpiresAt.After(time.Now().UTC()) {
 				count++
 			}
 		}
@@ -435,6 +435,12 @@ func sweepUploadSessions(ctx context.Context, store contracts.UploadStore, files
 				defer unlock()
 				current, err := store.GetUploadSession(ctx, session.ID)
 				if err != nil || !current.ExpiresAt.Before(time.Now().UTC()) {
+					return
+				}
+				// Only Control Tower can acknowledge the outcome of an ingress
+				// session after sealing. Keep both the partial and the receipt
+				// available until it has durably recorded that outcome.
+				if current.AwaitsIngressAcknowledgement() {
 					return
 				}
 				if current.State != "completed" {

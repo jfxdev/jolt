@@ -13,7 +13,9 @@ para produção registrada nesta página.
 
 Escopo suportado: administração de arquivos, uploads retomáveis, jobs duráveis,
 cópia/movimento local e entre nodes, pareamento/grants, RBAC, service accounts,
-shares públicos, métricas e recuperação offline.
+shares públicos, métricas e recuperação offline. Agendas de cópia e links de
+recebimento têm ativação opcional e dependem dos requisitos de versão e
+configuração descritos em [OPERATIONS.md](OPERATIONS.md).
 
 Plataforma anunciada somente após evidência: Docker Linux/amd64, um Control
 Tower single-instance e par node/control da mesma release. Instalações antigas
@@ -22,7 +24,7 @@ de node não possuem conversor; comece com estado novo. `/api/v1` e as versões
 versão datada do aplicativo.
 
 Limitações deliberadas: sem HA, sync bidirecional/contínuo, backup online,
-agendador de transferências, tracing, API de logs, configuração mutável, MFA ou
+tracing, API de logs, configuração mutável, MFA ou
 importação de certificado mTLS externo. Retomada de upload na UI exige reseleção
 do mesmo arquivo após reload. Alteração de RBAC bloqueia novas chamadas, mas não
 cancela retroativamente jobs já admitidos; cancele-os ou revogue grant/peer.

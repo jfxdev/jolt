@@ -6,10 +6,12 @@ import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
+	"sort"
+	"strings"
+	"time"
+
 	"github.com/jfxdev/jolt/backend/internal/entities"
 	"github.com/jfxdev/jolt/backend/internal/signedauth"
-	"sort"
-	"time"
 )
 
 type idempotencyRecord struct {
@@ -337,6 +339,38 @@ func (s *Store) ListJobs(ctx context.Context, limit int) (out []entities.Job, er
 		return nil
 	})
 	return
+}
+
+func (s *Store) ListJobObservations(ctx context.Context, state, before string, recentFailure time.Time, limit int) (out []entities.Job, next string, err error) {
+	err = s.view(ctx, func() error {
+		ids := s.ordered[indexSelection{"jobs", "state", state}]
+		end := len(ids)
+		if before != "" {
+			at, id, _ := strings.Cut(before, "|")
+			end = s.indexPosition(ids, "jobs", id, at)
+		}
+		for i := end - 1; i >= 0; i-- {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			id := ids[i]
+			if state == "failed" && s.index["jobs"][id].FailedAt.Before(recentFailure) {
+				continue
+			}
+			if len(out) == limit {
+				last := out[len(out)-1].ID
+				next = s.index["jobs"][last].Order + "|" + last
+				break
+			}
+			job, err := get[entities.Job](s, "jobs", id)
+			if err != nil {
+				return err
+			}
+			out = append(out, job)
+		}
+		return nil
+	})
+	return out, next, err
 }
 func (s *Store) ListJobsByPeer(ctx context.Context, peer string) (out []entities.Job, err error) {
 	err = s.view(ctx, func() error {

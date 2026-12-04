@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import type { Job, JobItem } from "@/lib/types";
-import { useWorkspace } from "@/context/WorkspaceContext";
 import { useApiError } from "@/hooks/useApiError";
 import { toast } from "sonner";
 import { ArrowRight } from "lucide-react";
@@ -30,12 +29,13 @@ const ACTIONS = [
 ];
 
 interface Props {
+  nodeId: string;
   job: Job | null;
+  onResolved: () => void | Promise<void>;
   onClose: () => void;
 }
 
-export function ConflictDecisionDialog({ job, onClose }: Props) {
-  const { nodeId, refreshJobs } = useWorkspace();
+export function ConflictDecisionDialog({ nodeId, job, onClose, onResolved }: Props) {
   const handleError = useApiError();
   const [items, setItems] = useState<JobItem[]>([]);
   const [action, setAction] = useState("overwrite");
@@ -79,7 +79,7 @@ export function ConflictDecisionDialog({ job, onClose }: Props) {
       } else {
         onClose();
       }
-      await refreshJobs();
+      await onResolved();
       toast.success(
         updated.state === "queued"
           ? "Decisão aplicada; job retomado."

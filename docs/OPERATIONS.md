@@ -1,5 +1,71 @@
 # Operação e observabilidade
 
+## Central de operações, agendas e links de envio
+
+A central no cabeçalho abre a lista de jobs e a caixa de alertas. Em
+**Buscar arquivos**, use os filtros para consultar a pasta atual, nodes
+selecionados ou os mounts acessíveis. No navegador de arquivos, abra **Dois
+painéis** no desktop ou **Escolher destino** no celular. A comparação recursiva
+indica cobertura parcial e verifica SHA-256 de até oito pares de arquivos por
+consulta, com limite de 2 GiB por arquivo.
+
+### Cópias agendadas
+
+1. Configure transferências assinadas nos nodes envolvidos e ligue
+   `CONTROL_TOWER_SIGNED_LOCAL_JOBS=true` e
+   `CONTROL_TOWER_TRANSFER_SCHEDULES=true` no Control Tower.
+2. Na prévia de uma cópia, use **Salvar como receita**. Em **Receitas e agendas**,
+   um administrador escolhe a receita e uma credencial ativa de uma conta de
+   automação. A conta precisa de acesso à origem, ao destino e à transferência.
+3. Informe cinco campos cron e um fuso IANA. `0 2 * * *` com
+   `America/Sao_Paulo` inicia a cópia às 02h locais. As janelas opcionais
+   limitam o início, inclusive para pedidos aprovados após a admissão.
+4. Acompanhe cada ocorrência pelo histórico da agenda. Uma ocorrência com
+   mais de dois minutos de atraso é registrada como pulada. Uma agenda
+   pausada para de admitir cópias. Revogar a credencial interrompe a renovação
+   da autorização assinada de jobs em execução.
+
+A agenda guarda uma cópia da receita. Alterar a seleção ou a credencial exige
+criar uma nova agenda e pausar a anterior. Um conflito ou pedido de aprovação
+continua sujeito aos grants e à policy aplicáveis ao job.
+
+### Receber arquivos por link
+
+Ative `CONTROL_TOWER_UPLOAD_REQUESTS=true` no Control Tower após atualizar os
+nodes de destino. Abra uma pasta gravável e selecione **Receber arquivos**.
+A configuração inicial é de 24 horas, 20 arquivos e 1 GiB por link, com revisão
+antes da publicação. O criador ou um administrador pode revisar o lote em
+**Links de envio**. Os arquivos aguardam em parciais privadas no node, passam
+pela inspeção de upload configurada e são publicados por arquivo. Se o nome
+estiver ocupado, o arquivo é recusado. O status do lote identifica o que foi
+publicado ou recusado.
+
+Revogar ou expirar um link bloqueia o envio e a publicação de novos arquivos.
+O node mantém os envios selados e os recibos de publicação até o Control Tower
+registrar o resultado e pedir a limpeza. Assim, um lote interrompido pode ser
+encerrado com os arquivos que já foram publicados. Itens em nodes indisponíveis
+voltam à fila após uma espera. Revogue os links e aguarde a limpeza dos lotes
+antes de remover o node. Se um node já tiver sido removido durante uma
+publicação, o lote indica que o resultado ainda não foi confirmado.
+A primeira admissão privada usa a versão 9 do envelope YAML
+cifrado. Para voltar a um node anterior que só entende até a versão 8, faça
+restore de um snapshot anterior à primeira admissão privada.
+
+### Entrega de alertas
+
+A caixa de alertas funciona no Control Tower. Para entregar também por
+webhook, configure `CONTROL_TOWER_OPERATIONS_WEBHOOK_URL` com um endpoint
+HTTPS e `CONTROL_TOWER_OPERATIONS_WEBHOOK_SECRET_FILE` com um arquivo contendo
+um segredo de pelo menos 32 bytes. Valide `X-Jolt-Signature` calculando
+HMAC-SHA256 de `X-Jolt-Timestamp + "." + corpo`. Use `X-Jolt-Event-ID` para
+deduplicar retentativas. O payload contém evento, ID e link relativo ao Jolt.
+A caixa indica falhas definitivas após seis tentativas.
+
+As métricas são `jolt_control_transfer_schedule_outcomes_total`,
+`jolt_control_operation_webhook_attempts_total`,
+`jolt_control_upload_request_batches_total` e
+`jolt_control_upload_requests_reserved_bytes`.
+
 ## Credenciais de agentes
 
 Contas `agent` permitem somente leitura, mesmo quando uma policy concede

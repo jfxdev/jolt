@@ -33,6 +33,7 @@ type JobStore interface {
 	UpdateJob(context.Context, entities.Job) error
 	UpdateJobWithEvent(context.Context, entities.Job, entities.JobEvent) error
 	ListJobs(context.Context, int) ([]entities.Job, error)
+	ListJobObservations(context.Context, string, string, time.Time, int) ([]entities.Job, string, error)
 	ListJobsByPeer(context.Context, string) ([]entities.Job, error)
 	GetJob(context.Context, string) (entities.Job, error)
 	ClaimNextJob(context.Context, time.Time) (entities.Job, error)

@@ -481,6 +481,23 @@ func (s *Service) Checksum(ctx context.Context, mountID, relative string) (strin
 	return s.checksumFiltered(ctx, mountID, relative, nil)
 }
 
+func CompareChecksum(ctx context.Context, file *os.File, before os.FileInfo) (string, error) {
+	hash := sha256.New()
+	reader := &contextReader{ctx: ctx, reader: io.LimitReader(file, before.Size()+1)}
+	size, err := io.Copy(hash, reader)
+	if err != nil {
+		return "", err
+	}
+	after, err := file.Stat()
+	if err != nil {
+		return "", err
+	}
+	if size != before.Size() || after.Size() != size || !after.ModTime().Equal(before.ModTime()) {
+		return "", fmt.Errorf("%w: file changed during checksum", ErrInvalid)
+	}
+	return hex.EncodeToString(hash.Sum(nil)), ctx.Err()
+}
+
 // ChecksumFiltered hashes only a file readable through the supplied filter.
 func (s *Service) ChecksumFiltered(ctx context.Context, mountID, relative string, filter *AccessFilter) (string, error) {
 	if filter == nil || filter.context == nil {

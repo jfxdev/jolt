@@ -3,6 +3,8 @@ package entities
 import "time"
 
 type Mount struct {
+	FreeBytes      *int64       `json:"free_bytes,omitempty" yaml:"-"`
+	MinFreeBytes   *int64       `json:"min_free_bytes,omitempty" yaml:"-"`
 	CanaryPaths    []string     `json:"-" yaml:"canary_paths,omitempty"`
 	HiddenPatterns []string     `json:"-" yaml:"hidden_patterns,omitempty"`
 	Trash          *TrashConfig `json:"trash,omitempty" yaml:"trash,omitempty"`
@@ -308,6 +310,7 @@ type UploadVerification struct {
 }
 
 type UploadSession struct {
+	IngressID string `json:"-" yaml:"ingress_id,omitempty"`
 	// Populated only by verified admission; never exposed in ordinary HTTP responses.
 	AuthorizationActorID      string     `json:"-" yaml:"authorization_actor_id,omitempty"`
 	AuthorizationCredentialID string     `json:"-" yaml:"authorization_credential_id,omitempty"`
@@ -327,6 +330,10 @@ type UploadSession struct {
 	CreatedAt                 time.Time  `json:"created_at" yaml:"created_at"`
 	UpdatedAt                 time.Time  `json:"updated_at" yaml:"updated_at"`
 	ExpiresAt                 time.Time  `json:"expires_at" yaml:"expires_at"`
+}
+
+func (s UploadSession) AwaitsIngressAcknowledgement() bool {
+	return s.IngressID != "" && (s.State == "sealed" || s.State == "publishing" || s.State == "completed")
 }
 
 // DestructivePlan is the persisted confirmation of a destructive tree

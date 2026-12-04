@@ -31,7 +31,7 @@ import (
 const compactTransactions = 1024
 const compactBytes = 64 << 20
 const cacheLimit = 16 << 20
-const currentEnvelopeVersion = 8
+const currentEnvelopeVersion = 9
 
 // Error aliases are provided for callers of the concrete storage adapter.
 var (
@@ -50,13 +50,14 @@ type envelope struct {
 	Ciphertext string `yaml:"ciphertext"`
 }
 type record struct {
-	Bucket string `yaml:"bucket"`
-	Key    string `yaml:"key"`
-	Group  string `yaml:"group,omitempty"`
-	Order  string `yaml:"order,omitempty"`
-	State  string `yaml:"state,omitempty"`
-	Delete bool   `yaml:"delete,omitempty"`
-	Data   string `yaml:"data,omitempty"`
+	Bucket   string `yaml:"bucket"`
+	Key      string `yaml:"key"`
+	Group    string `yaml:"group,omitempty"`
+	Order    string `yaml:"order,omitempty"`
+	State    string `yaml:"state,omitempty"`
+	Delete   bool   `yaml:"delete,omitempty"`
+	Data     string `yaml:"data,omitempty"`
+	failedAt time.Time
 }
 type document struct {
 	Records []record `yaml:"records"`
@@ -70,6 +71,7 @@ type reference struct {
 	Slot         int
 	Group, Order string
 	State        string
+	FailedAt     time.Time
 }
 type cacheEntry struct {
 	Doc   document
@@ -471,6 +473,9 @@ func (tx *transaction) put(bucket, key, group, order string, value any) error {
 	r := record{Bucket: bucket, Key: key, Group: group, Order: order, Data: string(data)}
 	if job, ok := value.(entities.Job); ok {
 		r.State = job.State
+		if job.State == "failed" {
+			r.failedAt = job.UpdatedAt
+		}
 	}
 	tx.records = append(tx.records, r)
 	return nil
@@ -606,7 +611,16 @@ func (s *Store) apply(doc document, name string, snapshot bool) error {
 			}
 		}
 		old, exists := s.index[r.Bucket][r.Key]
-		next := reference{name, i, r.Group, r.Order, r.State}
+		next := reference{File: name, Slot: i, Group: r.Group, Order: r.Order, State: r.State, FailedAt: r.failedAt}
+		if r.Bucket == "jobs" && r.State == "failed" && next.FailedAt.IsZero() {
+			var timing struct {
+				UpdatedAt time.Time `yaml:"updated_at"`
+			}
+			if err := yaml.Unmarshal([]byte(r.Data), &timing); err != nil {
+				return fmt.Errorf("read failed job time: %w", err)
+			}
+			next.FailedAt = timing.UpdatedAt
+		}
 		changed := !exists || old.Group != next.Group || old.Order != next.Order || old.State != next.State
 		if exists && (r.Delete || changed) {
 			s.removeOrdered(r.Bucket, r.Key, old)

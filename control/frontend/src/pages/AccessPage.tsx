@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { usePermissions } from "@/context/PermissionsContext";
 import { AccessGroupsDialog } from "@/components/admin/AccessGroupsDialog";
 import { CertificatesPanel } from "@/components/admin/CertificatesPanel";
@@ -19,7 +19,8 @@ type AccessTab = "policies" | "effective" | "approvals" | "roles" | "groups" | "
 
 export default function AccessPage() {
   const { hasPermission } = usePermissions();
-  const [activeTab, setActiveTab] = useState<AccessTab | null>(null);
+  const [query, setQuery] = useSearchParams();
+  const activeTab = query.get("tab") as AccessTab | null;
   const canManagePolicies = hasPermission("control-tower/policies", "sudo");
   const canSeeApprovals = hasPermission("control-tower/approvals", "list");
   const canManageRoles = hasPermission("control-tower/roles", "sudo");
@@ -72,7 +73,11 @@ export default function AccessPage() {
         <Tabs
           value={currentTab}
           onValueChange={(value) => {
-            if (typeof value === "string") setActiveTab(value as AccessTab);
+            if (typeof value === "string") {
+              const next = new URLSearchParams(query);
+              next.set("tab", value);
+              setQuery(next, { replace: true });
+            }
           }}
         >
           <TabsList>

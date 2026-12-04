@@ -31,7 +31,7 @@ func (s *Server) signedUpload(operation string, next http.HandlerFunc) http.Hand
 				s.fail(w, r, err)
 				return
 			}
-			if err != nil || session.MountID != r.PathValue("mountID") {
+			if err != nil || session.MountID != r.PathValue("mountID") || session.IngressID != "" {
 				writeError(w, r, http.StatusNotFound, "upload_not_found", "Upload não encontrado.", nil)
 				return
 			}

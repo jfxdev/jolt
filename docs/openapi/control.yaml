@@ -24,6 +24,172 @@ tags:
   - {name: Shares}
   - {name: Node proxy}
 paths:
+  /api/v1/control-tower/operation-alerts:
+    get:
+      summary: List authorized operational alerts
+      responses:
+        "200": {description: Alert events, read and delivery status, and the relevant UI link}
+  /api/v1/control-tower/operation-alerts/{alertID}/read:
+    parameters:
+      - {name: alertID, in: path, required: true, schema: {type: string}}
+    put:
+      summary: Mark an alert as read for the current user
+      responses:
+        "204": {description: Read state saved}
+  /api/v1/control-tower/transfer-schedules:
+    get:
+      summary: List copy schedules and upcoming occurrences
+      responses:
+        "200": {description: Schedules and next occurrences in UTC}
+    post:
+      summary: Schedule a direct copy from a personal recipe
+      description: Send recipe_id, label, account_id, credential_id, cron, timezone, enabled and windows. Windows specify day (Sunday is zero), start and end in HH:MM.
+      responses:
+        "201": {description: Schedule created}
+  /api/v1/control-tower/transfer-schedules/{scheduleID}:
+    parameters:
+      - {name: scheduleID, in: path, required: true, schema: {type: string}}
+    patch:
+      summary: Enable or pause a schedule by setting enabled
+      responses:
+        "200": {description: Updated schedule}
+  /api/v1/control-tower/transfer-schedules/{scheduleID}/runs:
+    parameters:
+      - {name: scheduleID, in: path, required: true, schema: {type: string}}
+    get:
+      summary: List recent occurrences of a schedule
+      responses:
+        "200": {description: Run timestamps, outcome, job and pending approval IDs}
+  /api/v1/control-tower/upload-requests:
+    get:
+      summary: List incoming file links visible to the current operator
+      parameters:
+        - {name: offset, in: query, schema: {type: integer, minimum: 0, default: 0}}
+      responses:
+        "200": {description: Links and target locations with active links first. Use next_offset to continue until it is zero.}
+    post:
+      summary: Create a revocable external link for sending files
+      description: Send node_id, mount_id, path and label. Optional review defaults to true. Optional max_bytes, max_files and expires_in_hours specify the submission limits.
+      responses:
+        "201": {description: Link metadata and the one-time URL containing the secret in its fragment}
+  /api/v1/control-tower/upload-requests/{requestID}:
+    parameters:
+      - {name: requestID, in: path, required: true, schema: {type: string}}
+    delete:
+      summary: Revoke an incoming file link
+      responses:
+        "204": {description: Link revoked and pending data marked for cleanup}
+  /api/v1/control-tower/upload-requests/{requestID}/batches:
+    parameters:
+      - {name: requestID, in: path, required: true, schema: {type: string}}
+    get:
+      summary: List submissions awaiting review or already processed
+      responses:
+        "200": {description: Batches and authorized per-file outcomes}
+  /api/v1/control-tower/upload-requests/{requestID}/batches/{batchID}:
+    parameters:
+      - {name: requestID, in: path, required: true, schema: {type: string}}
+      - {name: batchID, in: path, required: true, schema: {type: string}}
+    post:
+      summary: Approve and publish or reject a submitted batch
+      description: Send action approve or reject. A started publication can be retried with approve.
+      responses:
+        "200": {description: Updated per-file and batch states}
+  /api/v1/public/upload-request:
+    get:
+      security: [{uploadRequestToken: []}]
+      summary: Read the public label, quotas and expiry of an incoming file link
+      responses:
+        "200": {description: Incoming link settings without destination paths}
+  /api/v1/public/upload-request/batches:
+    post:
+      security: [{uploadRequestToken: [], uploadBatchCredential: []}]
+      summary: Reserve an idempotent batch for a list of file names and sizes
+      responses:
+        "201": {description: Batch receipt bound to the submitted batch key}
+  /api/v1/public/upload-request/batches/{batchID}:
+    parameters:
+      - {name: batchID, in: path, required: true, schema: {type: string}}
+    get:
+      security: [{uploadRequestToken: [], uploadBatchCredential: []}]
+      summary: Read the status of the caller's batch
+      responses:
+        "200": {description: Batch receipt and per-file status}
+  /api/v1/public/upload-request/batches/{batchID}/files/{fileID}:
+    parameters:
+      - {name: batchID, in: path, required: true, schema: {type: string}}
+      - {name: fileID, in: path, required: true, schema: {type: string}}
+    put:
+      security: [{uploadRequestToken: [], uploadBatchCredential: []}]
+      summary: Open or resume a reserved file on the destination node
+      responses:
+        "200": {description: Durable offset and chunk size}
+    patch:
+      security: [{uploadRequestToken: [], uploadBatchCredential: []}]
+      summary: Append bytes to a reserved file using Content-Range
+      responses:
+        "204": {description: Chunk stored, with X-Jolt-Upload-Offset}
+        "409": {description: State or offset conflict, with the actual offset when available}
+  /api/v1/public/upload-request/batches/{batchID}/files/{fileID}/verification:
+    parameters:
+      - {name: batchID, in: path, required: true, schema: {type: string}}
+      - {name: fileID, in: path, required: true, schema: {type: string}}
+    get:
+      security: [{uploadRequestToken: [], uploadBatchCredential: []}]
+      summary: Read checksums for acknowledged blocks of the caller's file
+      responses:
+        "200": {description: Verification blocks and cursor}
+  /api/v1/public/upload-request/batches/{batchID}/submit:
+    parameters:
+      - {name: batchID, in: path, required: true, schema: {type: string}}
+    post:
+      security: [{uploadRequestToken: [], uploadBatchCredential: []}]
+      summary: Submit the full batch for review or publish it directly
+      responses:
+        "200": {description: Batch and per-file results}
+  /api/v1/control-tower/folder-shortcuts:
+    get:
+      summary: List the current user's authorized favorite and recent folders
+      responses:
+        "200": {description: Folder shortcuts with node, mount, relative path, optional label and visit time}
+    put:
+      summary: Pin a folder or register a successful visit
+      description: Send node_id, mount_id, path and either a label or visit set to true.
+      responses:
+        "204": {description: Shortcut saved}
+    delete:
+      summary: Unpin a folder by node_id, mount_id and path
+      responses:
+        "204": {description: Favorite removed}
+  /api/v1/control-tower/file-search:
+    post:
+      summary: Search authorized folders across nodes
+      description: Select scopes (node_id, mount_id and path), node_ids or all. Filters include query, type, extensions, min_size, max_size, modified_after and modified_before.
+      responses:
+        "200": {description: Per-scope entries, availability and truncation}
+  /api/v1/control-tower/folder-comparison:
+    post:
+      summary: Compare two authorized folder trees
+      description: Send left and right locations (node_id, mount_id and path) and optional checksums (relative paths to verify).
+      responses:
+        "200": {description: Comparison rows and coverage for each tree}
+  /api/v1/control-tower/transfer-recipes:
+    get:
+      summary: List the current user's authorized transfer recipes
+      responses:
+        "200": {description: Saved recipes}
+    post:
+      summary: Save a recipe for a direct copy
+      description: Send label, destination_node_id and transfer, using the logical transfer request body.
+      responses:
+        "201": {description: Saved recipe}
+  /api/v1/control-tower/transfer-recipes/{recipeID}:
+    parameters:
+      - {name: recipeID, in: path, required: true, schema: {type: string}}
+    delete:
+      summary: Delete a personal transfer recipe
+      responses:
+        "204": {description: Recipe removed}
   /health:
     get:
       tags: [System]
@@ -1018,11 +1184,12 @@ paths:
     delete:
       tags: [Nodes]
       summary: Remove only the Control Tower registration
-      description: Does not delete files, mounts, jobs, peers or grants on the node.
+      description: Files, mounts, jobs, peers and grants on the node are preserved. Pending incoming uploads must be cleaned first.
       responses:
         '204': {$ref: '#/components/responses/NoContent'}
         '403': {$ref: '#/components/responses/Error'}
         '404': {$ref: '#/components/responses/Error'}
+        '409': {description: Incoming uploads still require cleanup}
   /api/v1/control-tower/nodes/{nodeID}/rotate-token:
     post:
       tags: [Nodes]
@@ -1653,6 +1820,15 @@ paths:
         '502': {$ref: '#/components/responses/Error'}
 components:
   securitySchemes:
+    uploadRequestToken:
+      type: http
+      scheme: bearer
+      description: Secret issued in the URL fragment of an incoming file link.
+    uploadBatchCredential:
+      type: apiKey
+      in: header
+      name: X-Jolt-Batch-Key
+      description: Client-generated 32-byte base64url key bound to a single batch on a link.
     sessionCookie:
       type: apiKey
       in: cookie

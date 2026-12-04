@@ -1,4 +1,5 @@
 import { Link, useLocation } from "react-router-dom";
+import { OperationsButton } from "./OperationsButton";
 import { Server } from "lucide-react";
 import { useNodes } from "@/context/NodesContext";
 import {
@@ -16,6 +17,10 @@ function pageTitle(pathname: string, nodes: ReturnType<typeof useNodes>["nodes"]
   if (pathname === "/") return "Visão da rede";
   if (pathname === "/relationships") return "Relacionamentos";
   if (pathname === "/jobs") return "Jobs";
+  if (pathname === "/search") return "Buscar arquivos";
+  if (pathname === "/alerts") return "Alertas";
+  if (pathname === "/upload-requests") return "Links de envio";
+  if (pathname === "/recipes") return "Receitas e agendas";
   if (pathname === "/access") return "Access";
   if (pathname === "/identity") return "Identity";
 
@@ -72,6 +77,7 @@ export function SiteHeader() {
         </BreadcrumbList>
       </Breadcrumb>
       <div className="ml-auto flex items-center gap-2 font-mono text-xs uppercase tracking-wide text-muted-foreground">
+        <OperationsButton />
         <Server aria-hidden="true" className="size-3.5" />
         <span className="size-1.5 rounded-full bg-success" />
         <span className="hidden sm:inline">{online} nodes online</span>

@@ -1,20 +1,7 @@
-import { useEffect, useState } from "react";
-import { api } from "@/lib/api";
-import type { BuildInfo } from "@/lib/types";
+import { useBuildInfo } from "@/context/FeaturesContext";
 
 export function BuildVersion() {
-  const [build, setBuild] = useState<BuildInfo | null>(null);
-
-  useEffect(() => {
-    let active = true;
-    void api.about().then((value) => {
-      if (active) setBuild(value);
-    }).catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, []);
-
+  const build = useBuildInfo();
   if (!build?.version || !build.commit || !build.build_date) return null;
   const revision = build.commit !== "unknown" ? ` · ${build.commit.slice(0, 8)}` : "";
   return (

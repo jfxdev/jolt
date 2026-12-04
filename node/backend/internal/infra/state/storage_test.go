@@ -29,6 +29,40 @@ func openTest(t *testing.T) (*Store, string) {
 func sampleJob(id string) entities.Job {
 	return entities.Job{ID: id, Type: "copy_local", MountID: "files", State: "queued", Phase: "validation", CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(), MaxAttempts: 3}
 }
+
+func TestFailedJobObservationUsesUpdateTimeAcrossReopen(t *testing.T) {
+	s, dir := openTest(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	for _, id := range []string{"recent-a", "recent-b", "old"} {
+		job := sampleJob(id)
+		job.State = "failed"
+		job.CreatedAt = now.Add(-24 * time.Hour)
+		job.UpdatedAt = now
+		if id == "old" {
+			job.UpdatedAt = job.CreatedAt
+		}
+		if _, _, err := s.CreateJob(ctx, job, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(dir, testKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	first, cursor, err := s.ListJobObservations(ctx, "failed", "", now.Add(-10*time.Minute), 1)
+	if err != nil || len(first) != 1 || first[0].ID != "recent-b" || cursor == "" {
+		t.Fatalf("first page: %+v cursor=%q err=%v", first, cursor, err)
+	}
+	second, cursor, err := s.ListJobObservations(ctx, "failed", cursor, now.Add(-10*time.Minute), 1)
+	if err != nil || len(second) != 1 || second[0].ID != "recent-a" || cursor != "" {
+		t.Fatalf("second page: %+v cursor=%q err=%v", second, cursor, err)
+	}
+}
 func TestReadyRespectsContextWhileLocked(t *testing.T) {
 	s, _ := openTest(t)
 	s.mu.Lock()

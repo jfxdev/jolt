@@ -1,9 +1,12 @@
 import { useState, type ComponentType, type SVGProps } from "react";
 import { NavLink, useLocation } from "react-router-dom";
-import { Plus, ScrollText } from "lucide-react";
+import { Plus, ScrollText, Search, Star, History, CalendarClock, Inbox } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import { useNodes } from "@/context/NodesContext";
 import { usePermissions } from "@/context/PermissionsContext";
+import { useBuildInfo } from "@/context/FeaturesContext";
+import { useFolderShortcuts } from "@/context/FolderShortcutsContext";
+import { folderURL } from "@/lib/paths";
 import { cn } from "@/lib/utils";
 import { STATE_COLOR } from "@/components/node/NodeBadge";
 import { AddNodeDialog } from "@/components/node/AddNodeDialog";
@@ -81,6 +84,8 @@ function SidebarLink({
 }
 
 export function AppSidebar() {
+  const { items } = useFolderShortcuts();
+  const build = useBuildInfo();
   const { user, logout } = useAuth();
   const { nodes } = useNodes();
   const { hasPermission } = usePermissions();
@@ -152,9 +157,29 @@ export function AppSidebar() {
                     active={pathname === "/jobs"}
                   />
                 </SidebarMenuItem>
+                <SidebarMenuItem><SidebarLink to="/search" label="Buscar arquivos" icon={Search} active={pathname === "/search"} /></SidebarMenuItem>
+                {build?.features?.upload_requests && <SidebarMenuItem><SidebarLink to="/upload-requests" label="Links de envio" icon={Inbox} active={pathname === "/upload-requests"} /></SidebarMenuItem>}
+                <SidebarMenuItem><SidebarLink to="/recipes" label="Receitas e agendas" icon={CalendarClock} active={pathname === "/recipes"} /></SidebarMenuItem>
               </SidebarMenu>
             </SidebarGroupContent>
           </SidebarGroup>
+          {items.some((item) => item.label) && <SidebarGroup>
+            <SidebarGroupLabel>Favoritos</SidebarGroupLabel>
+            <SidebarGroupContent><SidebarMenu>
+              {items.filter((item) => item.label).map((item) => <SidebarMenuItem key={folderURL(item)}>
+                <SidebarLink to={folderURL(item)} label={item.label || item.path} icon={Star} active={false} />
+              </SidebarMenuItem>)}
+            </SidebarMenu></SidebarGroupContent>
+          </SidebarGroup>}
+          {items.some((item) => item.visited_at) && <SidebarGroup>
+            <SidebarGroupLabel>Pastas recentes</SidebarGroupLabel>
+            <SidebarGroupContent><SidebarMenu>
+              {items.filter((item) => item.visited_at).sort((a, b) => (b.visited_at || "").localeCompare(a.visited_at || "")).slice(0, 5).map((item) => <SidebarMenuItem key={folderURL(item)}>
+                <SidebarLink to={folderURL(item)} label={item.label || item.path || item.mount_id} icon={History} active={false} />
+              </SidebarMenuItem>)}
+            </SidebarMenu></SidebarGroupContent>
+          </SidebarGroup>}
+
 
           <SidebarGroup>
             <SidebarGroupLabel>Nodes</SidebarGroupLabel>

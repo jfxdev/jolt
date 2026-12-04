@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import {
   Ban,
   Check,
@@ -27,7 +27,11 @@ import {
   pageCount,
   pageSlice,
   type NodeJobs,
+  type NetworkJob,
 } from "@/lib/jobs-list";
+import { ApprovalDetails } from "@/components/workspace/ApprovalDetails";
+import { JobDetails } from "@/components/workspace/JobDetails";
+import { runLimited } from "@/lib/concurrency";
 import { useNodes } from "@/context/NodesContext";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -112,13 +116,21 @@ function progressPercent(bytesCompleted = 0, bytesTotal = 0) {
   return Math.min(100, Math.max(0, (bytesCompleted / bytesTotal) * 100));
 }
 
-export default function JobsPage() {
+export default function JobsPage({ embedded = false }: { embedded?: boolean }) {
   const { nodes, loaded: inventoryLoaded } = useNodes();
   const [results, setResults] = useState<NodeJobs[]>([]);
   const [failed, setFailed] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [page, setPage] = useState(1);
+  const [query, setQuery] = useSearchParams();
+  const [state, setState] = useState(embedded ? "" : query.get("state") || "");
+  const [nodeFilter, setNodeFilter] = useState(embedded ? "" : query.get("node") || "");
+  const [type, setType] = useState("");
+  const [selected, setSelected] = useState<NetworkJob | null>(null);
+  const deepNode = nodes.find((node) => !embedded && node.node_id === query.get("node"));
+  const deepJob = !embedded ? query.get("job") : null;
+  const approval = !embedded ? query.get("approval") : null;
 
   // Only the latest load may write state: a slower, superseded load must not
   // overwrite newer results or clear the loading flag early. Its requests are
@@ -138,27 +150,21 @@ export default function JobsPage() {
     const controller = new AbortController();
     inFlight.current = controller;
     setLoading(true);
-    const settled = await Promise.allSettled(
-      nodes.map((node) =>
-        api.jobs(
-          node.node_id,
-          NODE_JOB_LIMIT,
-          AbortSignal.any([
-            controller.signal,
-            AbortSignal.timeout(NODE_REQUEST_TIMEOUT_MS),
-          ]),
-        ),
-      ),
-    );
-    if (id !== latestLoad.current) return;
-    inFlight.current = null;
     const next: NodeJobs[] = [];
     const unavailable: string[] = [];
-    settled.forEach((outcome, index) => {
-      if (outcome.status === "fulfilled")
-        next.push({ node: nodes[index], jobs: outcome.value.items || [] });
-      else unavailable.push(nodes[index].name);
-    });
+    await runLimited(nodes.map((node) => async () => {
+      if (controller.signal.aborted) return;
+      try {
+        const result = await api.jobs(node.node_id, NODE_JOB_LIMIT, AbortSignal.any([
+          controller.signal, AbortSignal.timeout(NODE_REQUEST_TIMEOUT_MS),
+        ]));
+        next.push({ node, jobs: result.items || [] });
+      } catch {
+        unavailable.push(node.name);
+      }
+    }));
+    if (id !== latestLoad.current) return;
+    inFlight.current = null;
     setResults(next);
     setFailed(unavailable);
     setLoaded(true);
@@ -183,7 +189,13 @@ export default function JobsPage() {
   // Leaving the page cancels what is still in flight.
   useEffect(() => cancelLoad, [cancelLoad]);
 
-  const jobs = useMemo(() => mergeNetworkJobs(results), [results]);
+  const allJobs = useMemo(() => mergeNetworkJobs(results), [results]);
+  const jobs = allJobs.filter(({node, job}) => (!nodeFilter || node.node_id === nodeFilter) &&
+    (!type || job.type === type) && (!state || (
+      state === "waiting" ? (job.state.startsWith("waiting_") || job.state === "paused") : job.state === state
+    )));
+  const states = [...new Set(allJobs.map(({job}) => job.state))].sort();
+  const types = [...new Set(allJobs.map(({job}) => job.type))].sort();
   const pages = pageCount(jobs.length, PAGE_SIZE);
   const current = Math.min(page, pages);
   // Keep the clamped page: if the list shrinks (a node failed) and grows back on
@@ -201,7 +213,7 @@ export default function JobsPage() {
           <p className="font-mono text-xs uppercase tracking-widest text-muted-foreground">
             Atividade
           </p>
-          <h1 className="text-xl font-semibold">Jobs</h1>
+          {!embedded && <h1 className="text-xl font-semibold">Jobs</h1>}
           <p className="text-sm text-muted-foreground">
             Jobs de todos os nodes, do mais recente para o mais antigo.
           </p>
@@ -217,6 +229,19 @@ export default function JobsPage() {
         </Button>
       </div>
 
+      <div className="grid gap-2 sm:grid-cols-3">
+        <select aria-label="Estado do job" className="rounded-md border bg-background p-2 text-sm" value={state} onChange={(event) => { setState(event.target.value); setPage(1); }}>
+          <option value="">Todos os estados</option><option value="waiting">Aguardando</option>
+          {states.map((value) => <option key={value} value={value}>{value.replaceAll("_", " ")}</option>)}
+        </select>
+        <select aria-label="Node do job" className="rounded-md border bg-background p-2 text-sm" value={nodeFilter} onChange={(event) => { setNodeFilter(event.target.value); setPage(1); }}>
+          <option value="">Todos os nodes</option>{nodes.map((node) => <option key={node.node_id} value={node.node_id}>{node.name}</option>)}
+        </select>
+        <select aria-label="Tipo do job" className="rounded-md border bg-background p-2 text-sm" value={type} onChange={(event) => { setType(event.target.value); setPage(1); }}>
+          <option value="">Todos os tipos</option>{types.map((value) => <option key={value} value={value}>{value.replaceAll("_", " ")}</option>)}
+        </select>
+      </div>
+      {results.some((entry) => entry.jobs.length === NODE_JOB_LIMIT) && <p className="text-sm text-muted-foreground">Até {NODE_JOB_LIMIT} operações recentes por node.</p>}
       {failed.length > 0 && (
         <Alert variant="destructive">
           <AlertDescription>
@@ -225,7 +250,7 @@ export default function JobsPage() {
         </Alert>
       )}
 
-      <div className="rounded-lg border">
+      <div className="overflow-auto rounded-lg border">
         <Table>
           <TableHeader>
             <TableRow>
@@ -253,9 +278,9 @@ export default function JobsPage() {
                   </TableCell>
                   <TableCell className="whitespace-normal">
                     <div className="min-w-0">
-                      <strong className="block text-sm">
+                      <button className="block text-left text-sm font-semibold hover:underline" onClick={() => setSelected({node,job})}>
                         {job.type.replaceAll("_", " ")}
-                      </strong>
+                      </button>
                       <small className="block max-w-96 truncate text-muted-foreground">
                         {job.destination_path ||
                           job.source_path ||
@@ -342,6 +367,18 @@ export default function JobsPage() {
           </Button>
         </div>
       </div>
+      {(selected || (deepNode && deepJob)) && <JobDetails node={selected?.node || deepNode!} jobId={selected?.job.job_id || deepJob!} open
+        key={selected?.job.job_id || deepJob!}
+        onClose={() => {
+          setSelected(null);
+          if (deepJob) {
+            const next = new URLSearchParams(query);
+            next.delete("job");
+            setQuery(next, { replace: true });
+          }
+        }}
+        onChanged={() => void load()} />}
+      {approval && <ApprovalDetails id={approval} onClose={() => { query.delete("approval"); setQuery(query, { replace: true }); }} />}
     </section>
   );
 }

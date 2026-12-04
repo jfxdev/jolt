@@ -54,6 +54,23 @@ func (s *Server) createUploadSession(w http.ResponseWriter, r *http.Request) {
 	s.uploadAdmission.Lock()
 	defer s.uploadAdmission.Unlock()
 	uploadID := newUploadID()
+	ingress, staged := r.Context().Value(ingressKey{}).(ingressUpload)
+	if staged {
+		uploadID = r.PathValue("uploadID")
+		current, err := s.store.GetUploadSession(r.Context(), uploadID)
+		if err == nil {
+			if current.IngressID != ingress.id || current.MountID != mountID || current.Destination != request.Path || current.Size != request.Size {
+				writeError(w, r, http.StatusConflict, "upload_id_in_use", "Identificador de envio em uso.", nil)
+				return
+			}
+			writeJSON(w, http.StatusOK, current)
+			return
+		}
+		if !errors.Is(err, contracts.ErrNotFound) {
+			s.fail(w, r, err)
+			return
+		}
+	}
 	filter := signedAccessFilter(r)
 	if filter != nil {
 		candidate := entities.UploadSession{ID: uploadID, MountID: mountID, Destination: request.Path, Overwrite: request.Overwrite}
@@ -87,6 +104,9 @@ func (s *Server) createUploadSession(w http.ResponseWriter, r *http.Request) {
 		ChunkSize: chunkSize, CorrelationID: r.Header.Get("X-Correlation-ID"),
 		CreatedAt: now, UpdatedAt: now, ExpiresAt: now.Add(s.config.UploadSessionTTL),
 	}
+	if staged {
+		session.IngressID, session.ExpiresAt, session.Overwrite = ingress.id, ingress.expiresAt, false
+	}
 	if binding, ok := r.Context().Value(signedUploadIdentityKey{}).(signedauth.Binding); ok {
 		session.AuthorizationActorID, session.AuthorizationCredentialID = binding.ActorID, binding.CredentialID
 	}
@@ -111,7 +131,7 @@ func (s *Server) getUploadSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	offset, err := s.files.UploadOffset(r.Context(), session.MountID, session.Destination, session.ID)
-	if session.State == "completed" || session.State == "publishing" {
+	if session.State == "completed" || session.State == "publishing" || session.State == "sealed" {
 		offset = session.Size
 		err = nil
 	}
@@ -140,7 +160,7 @@ func (s *Server) listUploadSessions(w http.ResponseWriter, r *http.Request) {
 	}
 	visible := sessions[:0]
 	for _, session := range sessions {
-		if session.State == "rejected" {
+		if session.State == "rejected" || session.IngressID != "" {
 			continue
 		}
 		hidden, err := s.files.IsHiddenPath(r.Context(), session.MountID, session.Destination)
@@ -177,7 +197,7 @@ func (s *Server) appendUploadChunk(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if session.State == "completed" || session.State == "publishing" {
+	if session.State == "completed" || session.State == "publishing" || session.State == "sealed" {
 		writeError(w, r, http.StatusConflict, "upload_publishing", "O upload já está em conclusão.", nil)
 		return
 	}
@@ -199,12 +219,15 @@ func (s *Server) appendUploadChunk(w http.ResponseWriter, r *http.Request) {
 			"Content-Range precisa ser bytes <inicio>-<fim>/<total>.", nil)
 		return
 	}
-	job, _, err := s.jobs.CreateInline(r.Context(), jobsCreateUpload(session), "")
-	if err != nil {
-		s.fail(w, r, err)
-		return
+	var job entities.Job
+	if session.IngressID == "" {
+		job, _, err = s.jobs.CreateInline(r.Context(), jobsCreateUpload(session), "")
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		defer s.jobs.ReleaseBandwidthLimiter(job.ID)
 	}
-	defer s.jobs.ReleaseBandwidthLimiter(job.ID)
 	var written int64
 	var appendErr error
 	if filter != nil {
@@ -213,7 +236,9 @@ func (s *Server) appendUploadChunk(w http.ResponseWriter, r *http.Request) {
 		written, appendErr = s.files.AppendUpload(r.Context(), session.MountID, session.Destination,
 			session.ID, offset, session.Size, r.Body, s.jobs.BandwidthLimiter(job))
 	}
-	_ = s.jobs.Complete(r.Context(), &job, written-offset, appendErr)
+	if session.IngressID == "" {
+		_ = s.jobs.Complete(r.Context(), &job, written-offset, appendErr)
+	}
 	if appendErr != nil {
 		var maxError *http.MaxBytesError
 		if errors.As(appendErr, &maxError) {
@@ -231,8 +256,11 @@ func (s *Server) appendUploadChunk(w http.ResponseWriter, r *http.Request) {
 	}
 	s.registry.Add("jolt_upload_bytes_total", written-offset)
 	now := time.Now().UTC()
-	if err := s.store.TouchUploadSession(r.Context(), session.ID, now,
-		now.Add(s.config.UploadSessionTTL)); err != nil && !errors.Is(err, contracts.ErrNotFound) {
+	expiry := now.Add(s.config.UploadSessionTTL)
+	if session.IngressID != "" {
+		expiry = session.ExpiresAt
+	}
+	if err := s.store.TouchUploadSession(r.Context(), session.ID, now, expiry); err != nil && !errors.Is(err, contracts.ErrNotFound) {
 		s.fail(w, r, err)
 		return
 	}
@@ -271,7 +299,9 @@ func (s *Server) completeUploadSession(w http.ResponseWriter, r *http.Request) {
 		}
 		session.State, session.PublishChecksum = "publishing", digest
 		session.UpdatedAt = time.Now().UTC()
-		session.ExpiresAt = session.UpdatedAt.Add(s.config.UploadSessionTTL)
+		if session.IngressID == "" {
+			session.ExpiresAt = session.UpdatedAt.Add(s.config.UploadSessionTTL)
+		}
 		if err := s.store.UpdateUploadSession(r.Context(), session); err != nil {
 			s.fail(w, r, err)
 			return
@@ -352,6 +382,10 @@ func (s *Server) abortUploadSession(w http.ResponseWriter, r *http.Request) {
 // loadUploadSession fetches the session and checks it belongs to the mount in
 // the route, so an upload ID from one mount cannot be replayed against another.
 func (s *Server) loadUploadSession(w http.ResponseWriter, r *http.Request) (entities.UploadSession, bool) {
+	return s.readUploadSession(w, r, false)
+}
+
+func (s *Server) readUploadSession(w http.ResponseWriter, r *http.Request, allowExpired bool) (entities.UploadSession, bool) {
 	session, err := s.store.GetUploadSession(r.Context(), r.PathValue("uploadID"))
 	if err != nil {
 		if errors.Is(err, contracts.ErrNotFound) {
@@ -361,7 +395,8 @@ func (s *Server) loadUploadSession(w http.ResponseWriter, r *http.Request) (enti
 		s.fail(w, r, err)
 		return entities.UploadSession{}, false
 	}
-	if session.MountID != r.PathValue("mountID") {
+	ingress, _ := r.Context().Value(ingressKey{}).(ingressUpload)
+	if session.MountID != r.PathValue("mountID") || session.IngressID != ingress.id {
 		writeError(w, r, http.StatusNotFound, "upload_not_found", "Upload não encontrado.", nil)
 		return entities.UploadSession{}, false
 	}
@@ -385,7 +420,7 @@ func (s *Server) loadUploadSession(w http.ResponseWriter, r *http.Request) (enti
 		writeError(w, r, http.StatusNotFound, "upload_not_found", "Upload não encontrado.", nil)
 		return entities.UploadSession{}, false
 	}
-	if !session.ExpiresAt.IsZero() && time.Now().UTC().After(session.ExpiresAt) {
+	if !allowExpired && !session.ExpiresAt.IsZero() && !time.Now().UTC().Before(session.ExpiresAt) {
 		writeError(w, r, http.StatusGone, "upload_expired",
 			"Este upload expirou. Inicie um novo envio.", nil)
 		return entities.UploadSession{}, false

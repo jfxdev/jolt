@@ -1,4 +1,5 @@
 import type { DestructivePlan } from "./destructive-plan";
+import type { IncomingBatch, IncomingLink, IncomingLinkMetadata, OperationAlert, ScheduleInput, ScheduleRun, ScheduleView, UploadVerification, ComparisonRow, FolderLocation, FolderShortcut, SearchScopeResult, TransferRecipe } from "./types";
 import type {
   ApiError,
   AuthOptions,
@@ -123,7 +124,64 @@ async function requestText(path: string): Promise<string> {
   throw error;
 }
 
+const publicIngress = "/api/v1/public/upload-request";
+const incomingLinks = "/api/v1/control-tower/upload-requests";
+const schedules = "/api/v1/control-tower/transfer-schedules";
+
+export function uploadRequestClient(token: string, key = "") {
+  function options(request: RequestInit = {}): RequestInit {
+    return { ...request, credentials: "omit", cache: "no-store", headers: { ...request.headers,
+      Authorization: `Bearer ${token}`, ...(key ? { "X-Jolt-Batch-Key": key } : {}) } };
+  }
+  const batchURL = (id: string) => `${publicIngress}/batches/${encodeURIComponent(id)}`;
+  const fileURL = (batch: string, id: string) => `${batchURL(batch)}/files/${encodeURIComponent(id)}`;
+  return {
+    metadata: () => request<IncomingLinkMetadata>(publicIngress, options()),
+    batch: (id: string) => request<IncomingBatch>(batchURL(id), options()),
+    reserve: (files: {name: string; size: number}[], signal: AbortSignal) =>
+      request<IncomingBatch>(`${publicIngress}/batches`, options({ method: "POST", body: JSON.stringify({ files }), signal })),
+    open: (batch: string, id: string, signal: AbortSignal) =>
+      request<{ offset: number; chunk_size: number }>(fileURL(batch, id), options({ method: "PUT", signal })),
+    verify: (batch: string, id: string, after: number, signal: AbortSignal) =>
+      request<UploadVerification>(`${fileURL(batch, id)}/verification?after=${after}`, options({ signal })),
+    append: (batch: string, id: string, body: Blob, contentRange: string, signal: AbortSignal) =>
+      request(fileURL(batch,id), options({ method: "PATCH", body, headers: { "Content-Range": contentRange, "Content-Type": "application/octet-stream" }, signal })),
+    submit: (batch: string, signal: AbortSignal) =>
+      request<IncomingBatch>(`${batchURL(batch)}/submit`, options({ method: "POST", signal })),
+  };
+}
+
 export const api = {
+  operationAlerts: (signal?: AbortSignal) => request<ListResponse<OperationAlert>>("/api/v1/control-tower/operation-alerts", { signal }),
+  markOperationAlert: (id: string) => request(`/api/v1/control-tower/operation-alerts/${encodeURIComponent(id)}/read`, { method: "PUT" }),
+  pendingOperation: (id: string) => request<PendingOperation>(`/api/v1/control-tower/pending-operations/${encodeURIComponent(id)}`),
+  schedules: () => request<ListResponse<ScheduleView>>(schedules),
+  createSchedule: (input: ScheduleInput) => request<ScheduleView>(schedules, { method: "POST", body: JSON.stringify(input) }),
+  setScheduleEnabled: (id: string, enabled: boolean) => request<ScheduleView>(`${schedules}/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify({ enabled }) }),
+  scheduleRuns: (id: string) => request<ListResponse<ScheduleRun>>(`${schedules}/${encodeURIComponent(id)}/runs`),
+  uploadRequests: (offset = 0) => request<ListResponse<IncomingLink> & { next_offset: number }>(`${incomingLinks}?offset=${offset}`),
+  createUploadRequest: (input: FolderLocation & { label: string; review: boolean; max_bytes: number; max_files: number; expires_in_hours: number }) =>
+    request<{ request: IncomingLink; url: string }>(incomingLinks, { method: "POST", body: JSON.stringify(input) }),
+  revokeUploadRequest: (id: string) => request(`${incomingLinks}/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  uploadBatches: (id: string) => request<ListResponse<IncomingBatch>>(`${incomingLinks}/${encodeURIComponent(id)}/batches`),
+  reviewUploadBatch: (id: string, batch: string, action: "approve" | "reject") =>
+    request<IncomingBatch>(`${incomingLinks}/${encodeURIComponent(id)}/batches/${encodeURIComponent(batch)}`, { method: "POST", body: JSON.stringify({ action }) }),
+  folderShortcuts: () => request<ListResponse<FolderShortcut>>("/api/v1/control-tower/folder-shortcuts"),
+  putFolderShortcut: (folder: FolderLocation, input: { label: string } | { visit: true }) =>
+    request("/api/v1/control-tower/folder-shortcuts", { method: "PUT", body: JSON.stringify({ ...folder, ...input }) }),
+  unpinFolder: (folder: FolderLocation) =>
+    request("/api/v1/control-tower/folder-shortcuts", { method: "DELETE", body: JSON.stringify(folder) }),
+  networkSearch: (input: object, signal: AbortSignal) =>
+    request<{ items: SearchScopeResult[]; scope_limited: boolean }>("/api/v1/control-tower/file-search", { method: "POST", body: JSON.stringify(input), signal }),
+  compareFolders: (left: FolderLocation, right: FolderLocation, checksums: string[], signal: AbortSignal) =>
+    request<{ items: ComparisonRow[]; left: SearchScopeResult; right: SearchScopeResult }>("/api/v1/control-tower/folder-comparison", { method: "POST", body: JSON.stringify({ left, right, checksums }), signal }),
+  transferRecipes: () => request<ListResponse<TransferRecipe>>("/api/v1/control-tower/transfer-recipes"),
+  saveTransferRecipe: (label: string, destination_node_id: string, transfer: LogicalTransferRequest) =>
+    request<TransferRecipe>("/api/v1/control-tower/transfer-recipes", { method: "POST", body: JSON.stringify({ label, destination_node_id, transfer }) }),
+  deleteTransferRecipe: (id: string) =>
+    request(`/api/v1/control-tower/transfer-recipes/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  job: (nodeId: string, jobId: string, signal?: AbortSignal) =>
+    request<Job>(`/api/v1/nodes/${encodeURIComponent(nodeId)}/jobs/${encodeURIComponent(jobId)}`, { signal }),
   me: () =>
     request<{ user: AuthUser }>("/api/v1/control-tower/auth/me"),
   trashEntries: (nodeId: string, mountId: string) =>
@@ -161,13 +219,14 @@ export const api = {
   beginRootRotation: () => request<{ bundle_version: number }>("/api/v1/control-tower/crypto/ca/root/rotate", { method: "POST" }),
   promoteRoot: (force = false) =>
     request<{ bundle_version: number }>("/api/v1/control-tower/crypto/ca/root/promote", { method: "POST", body: JSON.stringify({ force }) }),
-  pendingOperations: (options: { state?: string; mine?: boolean } = {}) => {
+  pendingOperations: (options: { state?: string; mine?: boolean } = {}, signal?: AbortSignal) => {
     const query = new URLSearchParams();
     if (options.state) query.set("state", options.state);
     if (options.mine) query.set("mine", "true");
     const text = query.toString();
     return request<ListResponse<PendingOperation>>(
       `/api/v1/control-tower/pending-operations${text ? `?${text}` : ""}`,
+      { signal },
     );
   },
   approvePendingOperation: (id: string, acknowledgeSelfApproval: boolean) =>
@@ -444,9 +503,9 @@ export const api = {
         body: JSON.stringify({}),
       },
     ),
-  mounts: (nodeId: string, signal?: AbortSignal) =>
+  mounts: (nodeId: string, signal?: AbortSignal, capacity = false) =>
     request<ListResponse<Mount>>(
-      `/api/v1/nodes/${encodeURIComponent(nodeId)}/mounts`, { signal }
+      `/api/v1/nodes/${encodeURIComponent(nodeId)}/mounts${capacity ? "?capacity=1" : ""}`, { signal }
     ),
   createMount: (nodeId: string, mount: object) =>
     request<Mount>(`/api/v1/nodes/${encodeURIComponent(nodeId)}/mounts`, {

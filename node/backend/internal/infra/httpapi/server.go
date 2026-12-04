@@ -116,6 +116,7 @@ func New(cfg config.Config, identity entities.Identity, files *filesystem.Servic
 	mux.HandleFunc("POST /api/v1/mounts/{mountID}/trash/{trashID}/restore", s.restoreTrash)
 	mux.HandleFunc("DELETE /api/v1/mounts/{mountID}/trash/{trashID}", s.purgeTrash)
 	if s.store != nil {
+		s.registerIngress(mux)
 		mux.HandleFunc("GET /api/v1/mounts/{mountID}/files/uploads", s.listUploadSessions)
 		mux.HandleFunc("POST /api/v1/mounts/{mountID}/files/uploads", s.signedUpload("upload_create", s.createUploadSession))
 		mux.HandleFunc("GET /api/v1/mounts/{mountID}/files/uploads/{uploadID}/verification", s.uploadLocked(s.verifyUploadSession))
@@ -132,6 +133,7 @@ func New(cfg config.Config, identity entities.Identity, files *filesystem.Servic
 		mux.HandleFunc("PUT /api/v1/crypto/api-cert", s.managedTrust(s.installAPICertificate))
 	}
 	mux.HandleFunc("GET /api/v1/jobs", s.listJobs)
+	mux.HandleFunc("GET /api/v1/operations/job-observations", s.listJobObservations)
 	mux.HandleFunc("GET /api/v1/jobs/summary", s.jobSummary)
 	mux.HandleFunc("GET /api/v1/jobs/events", s.streamJobEvents)
 	mux.HandleFunc("GET /api/v1/jobs/{jobID}", s.getJob)
@@ -416,6 +418,9 @@ func (s *Server) node(w http.ResponseWriter, r *http.Request) {
 	capabilities := []string{"api_filesystem", "streaming_upload", "range_download", "durable_local_jobs", "job_controls", "job_events_sse", "job_eta", "bandwidth_limits", "waiting_mount", "waiting_validation", "directory_manifests", "directory_resume", "resumable_chunks", "conflict_policies", "manual_item_overrides", "checksum_verification", "source_change_policies", "transfer_path_grants", "cluster_grouping", "mtls_peer_listener", "mtls_certificate_rotation", "mtls_certificate_rollout_diagnostics", "mtls_certificate_revocation", "identity_handover", "mtls_peer_heartbeat", "direct_file_pull", "operational_token_rotation", "idempotency", "hidden_patterns_v1", "protected_move_v1", "canary_paths_v1", "agent_search_limits_v1", "agent_secret_scan_v1", "grant_exclude_send_v1", "grant_exclude_receive_v1", "upload_inspection_v1", "trash_v1"}
 	if s.trust != nil && s.trust.Managed() {
 		capabilities = append(capabilities, "managed_tls_v1")
+	}
+	if s.store != nil && s.jobs != nil {
+		capabilities = append(capabilities, "staged_uploads_v1")
 	}
 	if len(s.authorizationKeys()) > 0 {
 		capabilities = append(capabilities, "signed_local_read_v1", "signed_local_tree_read_v1")
@@ -897,6 +902,14 @@ func (s *Server) listMounts(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	if boolQuery(r, "capacity") {
+		for i := range mounts {
+			value, reserve, err := s.files.MountAvailableSpace(r.Context(), mounts[i].ID)
+			if err == nil {
+				mounts[i].FreeBytes, mounts[i].MinFreeBytes = &value, &reserve
+			}
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": mounts})
 }
 
@@ -972,6 +985,21 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request) {
 			s.fail(w, r, err)
 			return
 		}
+	}
+	if boolQuery(r, "sha256") {
+		if !info.Mode().IsRegular() || info.Size() > 2<<30 {
+			writeError(w, r, http.StatusRequestEntityTooLarge, "checksum_too_large", "A comparação aceita arquivos de até 2 GiB por checksum.", nil)
+			return
+		}
+		ctx, cancel := contextWithTimeout(r, s.config.SearchTimeout)
+		defer cancel()
+		digest, err := filesystem.CompareChecksum(ctx, file, info)
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"sha256": digest, "size": info.Size(), "modified_at": info.ModTime().UTC()})
+		return
 	}
 	if boolQuery(r, "editor") && info.Size() > editorMaxBytes {
 		writeError(w, r, http.StatusRequestEntityTooLarge, "editor_content_too_large",
@@ -1226,14 +1254,29 @@ func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": s.visibleJobs(r.Context(), items)})
+}
+
+func (s *Server) listJobObservations(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	limit, _ := strconv.Atoi(query.Get("limit"))
+	items, next, err := s.jobs.ListObservations(r.Context(), query.Get("state"), query.Get("before"), limit)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": s.visibleJobs(r.Context(), items), "next_before": next})
+}
+
+func (s *Server) visibleJobs(ctx context.Context, items []entities.Job) []entities.Job {
 	visible := items[:0]
 	for _, item := range items {
-		if s.hideJob(r.Context(), &item) {
+		if s.hideJob(ctx, &item) {
 			continue
 		}
 		visible = append(visible, item)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": visible})
+	return visible
 }
 
 func (s *Server) getJob(w http.ResponseWriter, r *http.Request) {
@@ -2030,6 +2073,65 @@ components:
 security:
   - bearerAuth: []
 paths:
+  /api/v1/ingress/{mountID}/{ingressID}/{uploadID}:
+    parameters:
+      - {name: mountID, in: path, required: true, schema: {type: string}}
+      - {name: ingressID, in: path, required: true, schema: {type: string}}
+      - {name: uploadID, in: path, required: true, schema: {type: string}}
+    put:
+      summary: Open a private resumable upload for the Control Tower
+      description: Uses a stable uploadID and the X-Jolt-Ingress-Expires header. Private sessions cannot be accessed through ordinary upload routes.
+      responses:
+        "201": {description: Private upload opened}
+        "200": {description: Existing matching session}
+    get:
+      summary: Read the private upload offset
+      responses:
+        "200": {description: Private session and offset}
+    patch:
+      summary: Append one chunk to a private upload
+      responses:
+        "200": {description: Private upload updated}
+    delete:
+      summary: Discard a private partial upload or acknowledge a recorded outcome
+      responses:
+        "204": {description: Private data removed}
+  /api/v1/ingress/{mountID}/{ingressID}/{uploadID}/verification:
+    parameters:
+      - {name: mountID, in: path, required: true, schema: {type: string}}
+      - {name: ingressID, in: path, required: true, schema: {type: string}}
+      - {name: uploadID, in: path, required: true, schema: {type: string}}
+    get:
+      summary: Read checksums of stored private upload blocks
+      responses:
+        "200": {description: Verification page}
+  /api/v1/ingress/{mountID}/{ingressID}/{uploadID}/seal:
+    parameters:
+      - {name: mountID, in: path, required: true, schema: {type: string}}
+      - {name: ingressID, in: path, required: true, schema: {type: string}}
+      - {name: uploadID, in: path, required: true, schema: {type: string}}
+    post:
+      summary: Verify the private upload and seal it for review
+      responses:
+        "200": {description: Private upload sealed}
+  /api/v1/ingress/{mountID}/{ingressID}/{uploadID}/publish:
+    parameters:
+      - {name: mountID, in: path, required: true, schema: {type: string}}
+      - {name: ingressID, in: path, required: true, schema: {type: string}}
+      - {name: uploadID, in: path, required: true, schema: {type: string}}
+    post:
+      summary: Inspect and atomically publish a sealed private upload without overwrite
+      responses:
+        "201": {description: Durable publication receipt}
+  /api/v1/ingress/{mountID}/{ingressID}/{uploadID}/publication:
+    parameters:
+      - {name: mountID, in: path, required: true, schema: {type: string}}
+      - {name: ingressID, in: path, required: true, schema: {type: string}}
+      - {name: uploadID, in: path, required: true, schema: {type: string}}
+    get:
+      summary: Reconcile private ingress publication without moving the staged file
+      responses:
+        "200": {description: Completed with checksum or unpublished}
   /health:
     get:
       security: []
@@ -2705,6 +2807,15 @@ paths:
                 properties:
                   counts: {type: object, additionalProperties: {type: integer}}
                   observed_at: {type: string, format: date-time}
+  /api/v1/operations/job-observations:
+    get:
+      summary: Page the Control Tower job observations by state
+      parameters:
+        - {name: state, in: query, required: true, schema: {type: string, enum: [running, waiting_user_decision, failed]}}
+        - {name: before, in: query, schema: {type: string}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 500}}
+      responses:
+        "200": {description: Jobs and next_before cursor. Failed observations are limited to recent failures.}
   /api/v1/jobs/events:
     get:
       parameters:

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { askedByAgent, decisionMessage, describePending, operationLabel, remainingLabel, stateLabel } from "@/lib/approvals";
@@ -15,6 +16,8 @@ const POLL_MS = 10_000;
 // Requests that a policy lets someone make only once a person approves them.
 // The approver runs the stored request with their own permissions.
 export function ApprovalsPanel({ active }: { active: boolean }) {
+  const [query] = useSearchParams();
+  const selected = query.get("approval");
   const handleError = useApiError();
   const confirm = useConfirm();
   const prompt = usePrompt();
@@ -28,11 +31,17 @@ export function ApprovalsPanel({ active }: { active: boolean }) {
 
   const load = useCallback(async () => {
     try {
-      setItems((await api.pendingOperations({ state: "pending" })).items ?? []);
+      const pending = (await api.pendingOperations({ state: "pending" })).items ?? [];
+      if (!selected || pending.some((item) => item.pending_operation_id === selected)) {
+        setItems(pending);
+      } else {
+        const exact = await api.pendingOperation(selected).catch(() => null);
+        setItems(exact ? [exact, ...pending] : pending);
+      }
     } catch (error) {
       handleError(error);
     }
-  }, [handleError]);
+  }, [handleError, selected]);
 
   useEffect(() => {
     if (!active) return;
@@ -65,7 +74,7 @@ export function ApprovalsPanel({ active }: { active: boolean }) {
     const own = op.requester_type === "user" && op.requester_id === user?.user_id;
     const accepted = await confirm({
       title: `${operationLabel(op.summary.operation)}: aprovar?`,
-      description: `${describePending(op)}. Pedido de ${op.requester_name ?? op.requester_id}. Será executado agora, com as suas permissões.${own ? " Este pedido é seu: você está aprovando o seu próprio pedido." : ""}`,
+      description: `${describePending(op)}. Pedido de ${op.requester_name ?? op.requester_id}. ${op.summary.scheduled ? "A conta de automação executará a cópia." : "Será executado agora, com as suas permissões."}${own ? " Este pedido é seu: você está aprovando o seu próprio pedido." : ""}`,
       confirmText: own ? "Aprovo o meu pedido" : "Aprovar e executar",
       destructive: true,
     });
@@ -126,8 +135,8 @@ export function ApprovalsPanel({ active }: { active: boolean }) {
         </p>
       )}
       <ul className="grid gap-2">
-        {items.map((op) => (
-          <li key={op.pending_operation_id} className="grid gap-2 rounded-md border p-3" data-testid="pending-operation">
+        {[...items].sort((left, right) => Number(right.pending_operation_id === selected) - Number(left.pending_operation_id === selected)).map((op) => (
+          <li key={op.pending_operation_id} className={`grid gap-2 rounded-md border p-3 ${op.pending_operation_id === selected ? "border-primary" : ""}`} data-testid="pending-operation">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <strong className="text-sm">{operationLabel(op.summary.operation)}</strong>
               <Badge variant="outline">
@@ -140,7 +149,7 @@ export function ApprovalsPanel({ active }: { active: boolean }) {
               {askedByAgent(op) ? " (agente de IA, não uma pessoa)" : ""}
               {op.requester_type === "user" && op.requester_id === user?.user_id ? " (você)" : ""}
             </p>
-            {canDecide && (
+            {canDecide && op.state === "pending" && (
               <div className="flex gap-2">
                 <Button size="sm" disabled={busy === op.pending_operation_id} onClick={() => void approve(op)}>
                   Aprovar

@@ -377,8 +377,9 @@ func walkArchive(ctx context.Context, root archiveRoot,
 // an unbounded walk over a large NAS mount would pin a disk and a worker for
 // minutes on a single request.
 type SearchOptions struct {
-	Filter *AccessFilter
-	Query  string
+	Filter   *AccessFilter
+	Query    string
+	Manifest bool
 	// Type filters results: "file", "directory", or empty for both.
 	Type string
 	// Extensions matches the lowercase extension without the dot.
@@ -424,7 +425,7 @@ func (s *Service) Search(ctx context.Context, mountID, relative string, options 
 		return SearchResult{}, err
 	}
 	needle := strings.ToLower(strings.TrimSpace(options.Query))
-	if needle == "" && len(options.Extensions) == 0 && options.Type == "" &&
+	if !options.Manifest && needle == "" && len(options.Extensions) == 0 && options.Type == "" &&
 		options.MinSize <= 0 && options.MaxSize <= 0 &&
 		options.ModifiedAfter.IsZero() && options.ModifiedBefore.IsZero() {
 		return SearchResult{}, fmt.Errorf("%w: search requires a query or a filter", ErrInvalid)
@@ -465,6 +466,9 @@ func (s *Service) Search(ctx context.Context, mountID, relative string, options 
 			}
 		}
 		if walkErr != nil {
+			if options.Manifest && !result.Truncated {
+				result.Truncated, result.TruncatedReason = true, "unreadable"
+			}
 			// An unreadable subdirectory must not abort the whole search: a NAS
 			// mount routinely holds directories the node cannot enter.
 			if entry != nil && entry.IsDir() {
@@ -492,6 +496,9 @@ func (s *Service) Search(ctx context.Context, mountID, relative string, options 
 		if options.Filter != nil {
 			info, err := safeLstat(current)
 			if err != nil {
+				if options.Manifest && !result.Truncated {
+					result.Truncated, result.TruncatedReason = true, "unreadable"
+				}
 				if entry.IsDir() {
 					return fs.SkipDir
 				}
@@ -510,6 +517,9 @@ func (s *Service) Search(ctx context.Context, mountID, relative string, options 
 			strings.Count(filepath.ToSlash(relativePath), "/")+1 >= options.MaxDepth
 		finish := func() error {
 			if entry.IsDir() && !access.traversable {
+				if options.Manifest && !result.Truncated {
+					result.Truncated, result.TruncatedReason = true, "unreadable"
+				}
 				return fs.SkipDir
 			}
 			if atDepthLimit {
@@ -526,6 +536,12 @@ func (s *Service) Search(ctx context.Context, mountID, relative string, options 
 		}
 		info, err := safeLstat(current)
 		if err != nil || info.Mode()&os.ModeSymlink != 0 {
+			if options.Manifest && err != nil && !result.Truncated {
+				result.Truncated, result.TruncatedReason = true, "unreadable"
+			}
+			return finish()
+		}
+		if options.Manifest && !info.IsDir() && !info.Mode().IsRegular() {
 			return finish()
 		}
 		if !matchesSearchInfo(info, options) {
