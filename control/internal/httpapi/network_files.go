@@ -36,13 +36,17 @@ type fileQueryResult struct {
 }
 
 func runFileQueries(count int, work func(int)) {
+	runBoundedQueries(count, 4, work)
+}
+
+func runBoundedQueries(count, workers int, work func(int)) {
 	queue := make(chan int, count)
 	for index := range count {
 		queue <- index
 	}
 	close(queue)
 	var group sync.WaitGroup
-	for range min(count, 4) {
+	for range min(count, workers) {
 		group.Add(1)
 		go func() {
 			defer group.Done()

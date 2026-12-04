@@ -17,6 +17,8 @@ import (
 
 const scheduleTick = 15 * time.Second
 const scheduleGrace = 2 * time.Minute
+const schedulePreviousRunTimeout = 2 * time.Second
+const schedulePreviousRunWorkers = 16
 
 type scheduleRunKey struct{}
 
@@ -347,10 +349,10 @@ func (s *Server) transferScheduleTick(ctx context.Context, now time.Time) {
 		return
 	}
 	type dueRun struct {
-		schedule                     store.TransferSchedule
-		run, previous                store.TransferScheduleRun
-		next                         time.Time
-		reconciledPrevious, admitted bool
+		schedule      store.TransferSchedule
+		run, previous store.TransferScheduleRun
+		next          time.Time
+		admitted      bool
 	}
 	var ready, waiting []dueRun
 	for _, item := range items {
@@ -387,36 +389,49 @@ func (s *Server) transferScheduleTick(ctx context.Context, now time.Time) {
 		}
 		ready = append(ready, due)
 	}
-	// Give unblocked occurrences their admission opportunity before checking
-	// unrelated previous runs. Admit each claimed run in the same worker.
+	admit := func(due *dueRun) {
+		if err := s.store.ClaimScheduleSlot(ctx, due.schedule, due.run, due.next); err != nil {
+			if !errors.Is(err, store.ErrConflict) {
+				s.log.Warn("claim scheduled transfer", "error", err)
+			}
+			return
+		}
+		stored, err := s.store.ScheduleRun(ctx, due.run.ID)
+		if err != nil {
+			return
+		}
+		if stored.State == "skipped" {
+			s.registry.Inc("jolt_control_transfer_schedule_outcomes_total", stored.State)
+			return
+		}
+		due.admitted = s.reconcileScheduledRun(ctx, due.schedule, stored, now, false)
+	}
+	runFileQueries(len(ready), func(index int) { admit(&ready[index]) })
+
+	// Previous-job observations have their own short budget and worker pool.
+	// Feed each confirmed occurrence to admission as soon as it is ready.
+	if len(waiting) > 0 {
+		confirmed := make(chan int, len(waiting))
+		go func() {
+			defer close(confirmed)
+			runBoundedQueries(len(waiting), schedulePreviousRunWorkers, func(index int) {
+				due := &waiting[index]
+				if s.reconcileScheduledRun(ctx, due.schedule, due.previous, now, true) {
+					confirmed <- index
+				}
+			})
+		}()
+		runFileQueries(min(len(waiting), 4), func(_ int) {
+			for index := range confirmed {
+				admit(&waiting[index])
+			}
+		})
+	}
+
 	reconciled := make(map[string]bool)
 	for _, candidates := range [][]dueRun{ready, waiting} {
-		runFileQueries(len(candidates), func(index int) {
-			due := &candidates[index]
-			if due.previous.ID != "" {
-				if !s.reconcileScheduledRun(ctx, due.schedule, due.previous, now) {
-					return
-				}
-				due.reconciledPrevious = true
-			}
-			if err := s.store.ClaimScheduleSlot(ctx, due.schedule, due.run, due.next); err != nil {
-				if !errors.Is(err, store.ErrConflict) {
-					s.log.Warn("claim scheduled transfer", "error", err)
-				}
-				return
-			}
-			stored, err := s.store.ScheduleRun(ctx, due.run.ID)
-			if err != nil {
-				return
-			}
-			if stored.State == "skipped" {
-				s.registry.Inc("jolt_control_transfer_schedule_outcomes_total", stored.State)
-				return
-			}
-			due.admitted = s.reconcileScheduledRun(ctx, due.schedule, stored, now)
-		})
 		for _, candidate := range candidates {
-			if candidate.reconciledPrevious {
+			if candidate.previous.ID != "" {
 				reconciled[candidate.previous.ID] = true
 			}
 			if candidate.admitted {
@@ -438,14 +453,18 @@ func (s *Server) transferScheduleTick(ctx context.Context, now time.Time) {
 		if err != nil {
 			return
 		}
-		s.reconcileScheduledRun(ctx, item, run, now)
+		s.reconcileScheduledRun(ctx, item, run, now, false)
 	})
 }
 
-func (s *Server) reconcileScheduledRun(ctx context.Context, item store.TransferSchedule, run store.TransferScheduleRun, now time.Time) bool {
+func (s *Server) reconcileScheduledRun(ctx context.Context, item store.TransferSchedule, run store.TransferScheduleRun, now time.Time, observeOnly bool) bool {
 	previous := run.State
-	work, cancel := context.WithTimeout(ctx, 12*time.Second)
-	s.advanceScheduledRun(work, item, &run, now)
+	timeout := 12 * time.Second
+	if observeOnly {
+		timeout = schedulePreviousRunTimeout
+	}
+	work, cancel := context.WithTimeout(ctx, timeout)
+	observationErr := s.advanceScheduledRun(work, item, &run, now, observeOnly)
 	cancel()
 
 	save, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -463,10 +482,10 @@ func (s *Server) reconcileScheduledRun(ctx context.Context, item store.TransferS
 	if run.State == "failed" && run.JobID == "" {
 		s.recordOperationAlert(save, "schedule_failed", item.DestinationNodeID, "", item.ID, run.ID, now)
 	}
-	return true
+	return !observeOnly || observationErr == nil
 }
 
-func (s *Server) advanceScheduledRun(ctx context.Context, item store.TransferSchedule, run *store.TransferScheduleRun, now time.Time) {
+func (s *Server) advanceScheduledRun(ctx context.Context, item store.TransferSchedule, run *store.TransferScheduleRun, now time.Time, observeOnly bool) error {
 	op, err := s.store.ScheduledPendingOperation(ctx, run.ID)
 	if err == nil && run.State != "submitted" {
 		run.PendingID = op.ID
@@ -478,25 +497,25 @@ func (s *Server) advanceScheduledRun(ctx context.Context, item store.TransferSch
 				_, _ = s.store.RejectPendingOperation(ctx, op.ID, "system", "schedules", "janela encerrada", now)
 				run.State, run.Reason = "skipped", "approval_window_closed"
 			}
-			return
+			return nil
 		case store.PendingExecuted:
 			if s.applyScheduledResult(run, op.ResultStatus, op.ResultBody) {
-				return
+				return nil
 			}
 		case store.PendingRejected, store.PendingExpired, store.PendingFailed:
 			run.State, run.Reason = "failed", "approval_"+op.State
-			return
+			return nil
 		}
 	} else if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return
+		return err
 	}
 	node, err := s.store.GetNode(ctx, item.DestinationNodeID)
 	if errors.Is(err, store.ErrNotFound) {
 		run.State, run.Reason = "failed", "destination_removed"
-		return
+		return nil
 	}
 	if err != nil {
-		return
+		return err
 	}
 	jobID := run.JobID
 	if jobID == "" {
@@ -508,22 +527,27 @@ func (s *Server) advanceScheduledRun(ctx context.Context, item store.TransferSch
 		run.JobID = jobID
 		if finalSignedJobState(job.State) {
 			run.State = job.State
-			return
+			return nil
 		}
 		// The job is durably present. A dispatch retry can still finish the signed staging while the window is open.
 		if run.State != "dispatching" || job.State != "waiting_validation" {
 			run.State = "submitted"
-			return
+			return nil
 		}
 	} else if statusErr != nil {
 		var nodeError *nodeAPIError
 		if !errors.As(statusErr, &nodeError) || nodeError.StatusCode != http.StatusNotFound {
-			return
+			return statusErr
 		}
 		if run.State == "submitted" {
 			run.State, run.Reason = "failed", "job_unavailable"
-			return
+			return nil
 		}
+	} else {
+		return errors.New("unexpected job in schedule status response")
+	}
+	if observeOnly {
+		return nil
 	}
 	spec, err := parseTransferCron(item)
 	admitAt := time.Now()
@@ -533,15 +557,16 @@ func (s *Server) advanceScheduledRun(ctx context.Context, item store.TransferSch
 		} else {
 			run.State, run.Reason = "skipped", "dispatch_window_closed"
 		}
-		return
+		return nil
 	}
 	request, err := s.scheduleRequest(ctx, item, run.ID)
 	if err != nil {
 		run.State, run.Reason = "failed", "credential_inactive"
-		return
+		return nil
 	}
 	status, body := s.scheduledTransfer(request, item, item.Request, run.ID)
 	s.applyScheduledResult(run, status, body)
+	return nil
 }
 
 func (s *Server) applyScheduledResult(run *store.TransferScheduleRun, status int, body string) bool {

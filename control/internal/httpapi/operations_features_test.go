@@ -411,6 +411,99 @@ func TestScheduleRefreshesPreviousJobBeforeClaim(t *testing.T) {
 	}
 }
 
+func TestScheduleDispatchesBehindSlowPreviousRunChecks(t *testing.T) {
+	fake := &transferFake{sourceIdentity: "source", destinationCaps: transferCaps}
+	_, server, storage, _ := transferRouteHarness(t, fake)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	account := store.ServiceAccount{ID: "automation", Name: "automation", Kind: "automation", Enabled: true, CreatedAt: now, UpdatedAt: now}
+	group := store.AccessGroup{ID: "copy-nodes", Name: "copy-nodes", Enabled: true, CreatedAt: now, UpdatedAt: now}
+	policy := store.Policy{ID: "copy-files", Name: "copy-files", CreatedAt: now, UpdatedAt: now, Rules: []rbac.Rule{
+		{Path: "nodes/source/files/mounts/source-media/**", Capabilities: []string{"list", "read"}},
+		{Path: "nodes/destination/files/mounts/incoming/**", Capabilities: []string{"list", "create"}},
+		{Path: "nodes/destination/transfers", Capabilities: []string{"create", "execute"}},
+	}}
+	for _, setup := range []func() error{
+		func() error { return storage.CreateServiceAccount(ctx, account) },
+		func() error {
+			return storage.CreateServiceAccountToken(ctx, store.ServiceAccountToken{
+				ID: "credential", ServiceAccountID: account.ID, Name: "schedule", TokenHash: security.Digest("test-credential"), CreatedAt: now,
+			}, false)
+		},
+		func() error { return storage.CreateAccessGroup(ctx, group) },
+		func() error { return storage.SetAccessGroupNodes(ctx, group.ID, []string{"source", "destination"}) },
+		func() error { return storage.CreatePolicy(ctx, policy) },
+		func() error { return storage.SetAccessGroupPolicies(ctx, group.ID, []string{policy.ID}) },
+		func() error { return storage.SetServiceAccountGroups(ctx, account.ID, []string{group.ID}) },
+	} {
+		if err := setup(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Place the healthy schedule behind enough slow predecessors to fill
+	// multiple waves. Start close to the deadline to keep the test short.
+	const slow = 44
+	slot := time.Now().UTC().Add(-scheduleGrace + 10*time.Second).Truncate(time.Second)
+	previous := slot.Add(-time.Minute)
+	const healthy = "zz-healthy"
+	for index := range slow + 1 {
+		id := healthy
+		if index < slow {
+			id = fmt.Sprintf("slow-%02d", index)
+		}
+		item := store.TransferSchedule{ID: id, Label: id, AccountID: account.ID, CredentialID: "credential",
+			DestinationNodeID: "destination", Request: []byte(transferPayload), Cron: "* * * * *",
+			Timezone: "UTC", Enabled: true, NextAt: previous.Unix()}
+		if err := storage.CreateSchedule(ctx, item); err != nil {
+			t.Fatal(err)
+		}
+		run := store.TransferScheduleRun{ID: id + "-prior", ScheduleID: id, JobID: id + "-job",
+			ScheduledAt: previous.Unix(), State: "submitted", UpdatedAt: previous.Unix()}
+		if err := storage.ClaimScheduleSlot(ctx, item, run, slot); err != nil {
+			t.Fatal(err)
+		}
+	}
+	newRunID := healthy + "-" + strconv.FormatInt(slot.Unix(), 10)
+	newJobID := signedTransferJobID("service_account", account.ID, newRunID, "destination")
+	var expiredChecks atomic.Int32
+	var created atomic.Bool
+	nodeAPI := server.client.Transport
+	server.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/api/v1/jobs/slow-"):
+			<-r.Context().Done()
+			expiredChecks.Add(1)
+			return nil, r.Context().Err()
+		case r.URL.Path == "/api/v1/jobs/"+healthy+"-job":
+			if expiredChecks.Load() == 0 {
+				t.Error("healthy predecessor checked before any slow worker finished")
+			}
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(
+				`{"job_id":"zz-healthy-job","state":"completed"}`))}, nil
+		case r.URL.Path == "/api/v1/jobs/"+newJobID && !created.Load():
+			return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/transfers/signed-pull/batch":
+			created.Store(true)
+		}
+		return nodeAPI.RoundTrip(r)
+	})
+
+	server.transferScheduleTick(ctx, time.Now().UTC())
+	run, err := storage.ScheduleRun(ctx, newRunID)
+	if err != nil || run.State != "submitted" || run.JobID != newJobID || len(fake.createHeaders) != 1 ||
+		fake.createHeaders[0].Get("Idempotency-Key") != newJobID {
+		t.Fatalf("healthy occurrence did not create its signed job: %+v, err=%v, creates=%d", run, err, len(fake.createHeaders))
+	}
+	if expiredChecks.Load() != slow {
+		t.Fatalf("slow predecessors checked %d times, want %d", expiredChecks.Load(), slow)
+	}
+	unverifiedRunID := "slow-00-" + strconv.FormatInt(slot.Unix(), 10)
+	if _, err := storage.ScheduleRun(ctx, unverifiedRunID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("occurrence with an unverified predecessor was claimed: %v", err)
+	}
+}
+
 func TestScheduleOccurrenceClaimIsIdempotentAndDoesNotOverlap(t *testing.T) {
 	_, storage, _ := testUserHandler(t, store.User{ID: "admin", Username: "admin", Role: "admin", Enabled: true})
 	ctx := context.Background()
