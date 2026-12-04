@@ -1184,11 +1184,12 @@ paths:
     delete:
       tags: [Nodes]
       summary: Remove only the Control Tower registration
-      description: Does not delete files, mounts, jobs, peers or grants on the node.
+      description: Files, mounts, jobs, peers and grants on the node are preserved. Pending incoming uploads must be cleaned first.
       responses:
         '204': {$ref: '#/components/responses/NoContent'}
         '403': {$ref: '#/components/responses/Error'}
         '404': {$ref: '#/components/responses/Error'}
+        '409': {description: Incoming uploads still require cleanup}
   /api/v1/control-tower/nodes/{nodeID}/rotate-token:
     post:
       tags: [Nodes]

@@ -346,12 +346,17 @@ func (s *Server) transferScheduleTick(ctx context.Context, now time.Time) {
 		s.log.Warn("list due transfer schedules", "error", err)
 		return
 	}
-	checked := make([]string, len(items))
-	runFileQueries(len(items), func(index int) {
-		item := items[index]
+	type dueRun struct {
+		schedule                     store.TransferSchedule
+		run, previous                store.TransferScheduleRun
+		next                         time.Time
+		reconciledPrevious, admitted bool
+	}
+	var ready, waiting []dueRun
+	for _, item := range items {
 		spec, err := parseTransferCron(item)
 		if err != nil {
-			return
+			continue
 		}
 		slot := time.Unix(item.NextAt, 0)
 		state, reason := "dispatching", ""
@@ -362,35 +367,61 @@ func (s *Server) transferScheduleTick(ctx context.Context, now time.Time) {
 		}
 		if next.IsZero() {
 			_ = s.store.SetScheduleEnabled(ctx, item.ID, false, now)
-			return
+			continue
 		}
+		runID := item.ID + "-" + strconv.FormatInt(slot.Unix(), 10)
+		due := dueRun{schedule: item, next: next, run: store.TransferScheduleRun{
+			ID: runID, ScheduleID: item.ID, ScheduledAt: slot.Unix(), State: state, Reason: reason, UpdatedAt: now.Unix(),
+		}}
 		if state == "dispatching" {
 			active, err := s.store.ActiveScheduleRun(ctx, item.ID)
 			switch {
 			case err == nil:
-				if !s.reconcileScheduledRun(ctx, item, active, now) {
-					return
-				}
-				checked[index] = active.ID
+				due.previous = active
+				waiting = append(waiting, due)
+				continue
 			case !errors.Is(err, store.ErrNotFound):
 				s.log.Warn("read previous scheduled transfer", "error", err)
+				continue
+			}
+		}
+		ready = append(ready, due)
+	}
+	// Give unblocked occurrences their admission opportunity before checking
+	// unrelated previous runs. Admit each claimed run in the same worker.
+	reconciled := make(map[string]bool)
+	for _, candidates := range [][]dueRun{ready, waiting} {
+		runFileQueries(len(candidates), func(index int) {
+			due := &candidates[index]
+			if due.previous.ID != "" {
+				if !s.reconcileScheduledRun(ctx, due.schedule, due.previous, now) {
+					return
+				}
+				due.reconciledPrevious = true
+			}
+			if err := s.store.ClaimScheduleSlot(ctx, due.schedule, due.run, due.next); err != nil {
+				if !errors.Is(err, store.ErrConflict) {
+					s.log.Warn("claim scheduled transfer", "error", err)
+				}
 				return
 			}
-		}
-		runID := item.ID + "-" + strconv.FormatInt(slot.Unix(), 10)
-		run := store.TransferScheduleRun{ID: runID, ScheduleID: item.ID, ScheduledAt: slot.Unix(), State: state, Reason: reason, UpdatedAt: now.Unix()}
-		if err := s.store.ClaimScheduleSlot(ctx, item, run, next); err != nil {
-			if !errors.Is(err, store.ErrConflict) {
-				s.log.Warn("claim scheduled transfer", "error", err)
+			stored, err := s.store.ScheduleRun(ctx, due.run.ID)
+			if err != nil {
+				return
 			}
-		} else if stored, err := s.store.ScheduleRun(ctx, run.ID); err == nil && stored.State == "skipped" {
-			s.registry.Inc("jolt_control_transfer_schedule_outcomes_total", stored.State)
-		}
-	})
-	reconciled := make(map[string]bool, len(checked))
-	for _, id := range checked {
-		if id != "" {
-			reconciled[id] = true
+			if stored.State == "skipped" {
+				s.registry.Inc("jolt_control_transfer_schedule_outcomes_total", stored.State)
+				return
+			}
+			due.admitted = s.reconcileScheduledRun(ctx, due.schedule, stored, now)
+		})
+		for _, candidate := range candidates {
+			if candidate.reconciledPrevious {
+				reconciled[candidate.previous.ID] = true
+			}
+			if candidate.admitted {
+				reconciled[candidate.run.ID] = true
+			}
 		}
 	}
 	runs, err := s.store.ScheduleRuns(ctx, "")

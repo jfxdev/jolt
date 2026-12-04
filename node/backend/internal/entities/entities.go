@@ -332,6 +332,10 @@ type UploadSession struct {
 	ExpiresAt                 time.Time  `json:"expires_at" yaml:"expires_at"`
 }
 
+func (s UploadSession) AwaitsIngressAcknowledgement() bool {
+	return s.IngressID != "" && (s.State == "sealed" || s.State == "publishing" || s.State == "completed")
+}
+
 // DestructivePlan is the persisted confirmation of a destructive tree
 // operation. The caller derives the subject from verified authorization and
 // independently inspects both the source tree and any existing destination.

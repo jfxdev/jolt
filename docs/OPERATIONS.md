@@ -44,7 +44,10 @@ Revogar ou expirar um link bloqueia o envio e a publicação de novos arquivos.
 O node mantém os envios selados e os recibos de publicação até o Control Tower
 registrar o resultado e pedir a limpeza. Assim, um lote interrompido pode ser
 encerrado com os arquivos que já foram publicados. Itens em nodes indisponíveis
-voltam à fila após uma espera. A primeira admissão privada usa a versão 9 do envelope YAML
+voltam à fila após uma espera. Revogue os links e aguarde a limpeza dos lotes
+antes de remover o node. Se um node já tiver sido removido durante uma
+publicação, o lote indica que o resultado ainda não foi confirmado.
+A primeira admissão privada usa a versão 9 do envelope YAML
 cifrado. Para voltar a um node anterior que só entende até a versão 8, faça
 restore de um snapshot anterior à primeira admissão privada.
 

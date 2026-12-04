@@ -168,7 +168,7 @@ export function CrossNodeTransferDialog({
       ? target?.mounts.find((item) => item.available && item.mount_id === preferredDestination?.mount_id &&
         withinRoot(preferredDestination!.path, item.root_path)) : undefined;
     if (applyPreference) {
-      appliedPreference.current = preference;
+      if (preferredMount) appliedPreference.current = preference;
       setTargetMountKey(preferredMount ? transferTargetMountKey(preferredMount) : "");
       setDestinationPath(preferredDestination.path);
       setConflictPolicy(preferredMount?.conflict_policies.includes("fail") ? "fail" : preferredMount?.conflict_policies[0] || "fail");
@@ -185,6 +185,7 @@ export function CrossNodeTransferDialog({
   }, [target, preference]);
 
   function selectTargetNode(nextNodeID: string) {
+    appliedPreference.current = preference;
     const nextTarget = targets.find((candidate) => candidate.node_id === nextNodeID);
     const nextMount = nextTarget?.mounts.find((item) => item.available);
     setTargetNodeId(nextNodeID);
@@ -196,6 +197,7 @@ export function CrossNodeTransferDialog({
   }
 
   function selectTargetMount(nextMountKey: string) {
+    appliedPreference.current = preference;
     const nextMount = target?.mounts.find((item) => transferTargetMountKey(item) === nextMountKey);
     setTargetMountKey(nextMountKey);
     setDestinationPath(nextMount?.root_path || "");

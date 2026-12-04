@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Star } from "lucide-react";
+import { toast } from "sonner";
 import { api } from "@/lib/api";
 import type { FolderLocation } from "@/lib/types";
 import { sameFolder, useFolderShortcuts } from "@/context/FolderShortcutsContext";
@@ -9,7 +10,7 @@ import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 
 export function FolderFavorite({ folder, fallback }: { folder: FolderLocation; fallback: string }) {
-  const { items, refresh } = useFolderShortcuts();
+  const { items, refresh, setLabel: updateShortcutLabel } = useFolderShortcuts();
   const existing = items.find((item) => item.label && sameFolder(item, folder));
   const [open, setOpen] = useState(false);
   const [label, setLabel] = useState("");
@@ -21,8 +22,9 @@ export function FolderFavorite({ folder, fallback }: { folder: FolderLocation; f
     try {
       if (remove) await api.unpinFolder(folder);
       else await api.putFolderShortcut(folder, { label });
-      await refresh();
+      updateShortcutLabel(folder, remove ? "" : label.trim());
       setOpen(false);
+      void refresh().catch(() => toast.error("Favorito atualizado. Não foi possível recarregar os atalhos."));
     } catch (error) {
       handleError(error);
     } finally {

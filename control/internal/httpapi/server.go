@@ -2421,6 +2421,10 @@ func (s *Server) deleteNode(w http.ResponseWriter, r *http.Request) {
 			writeError(w, r, http.StatusNotFound, "not_found", "Node não encontrado.")
 			return
 		}
+		if errors.Is(err, store.ErrConflict) {
+			writeError(w, r, http.StatusConflict, "node_ingress_pending", "Revogue os links de envio deste node e aguarde a limpeza dos arquivos antes de removê-lo.")
+			return
+		}
 		s.fail(w, r, err)
 		return
 	}

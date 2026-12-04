@@ -349,6 +349,8 @@ func (s *Server) openUploadBatch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusRequestEntityTooLarge, "upload_quota", "A cota deste link foi atingida.")
 	case errors.Is(err, store.ErrConflict):
 		writeError(w, r, http.StatusConflict, "upload_batch_changed", "Selecione os arquivos originais para retomar este lote.")
+	case errors.Is(err, store.ErrNotFound):
+		writeError(w, r, http.StatusNotFound, "upload_request_not_found", "Link de envio indisponível.")
 	case err != nil:
 		s.fail(w, r, err)
 	default:
@@ -544,7 +546,8 @@ func (s *Server) submitUploadBatch(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if batch.State == "pending_review" || batch.State == "published" || batch.State == "partially_published" || batch.State == "rejected" {
+	if batch.State == "pending_review" || batch.State == "published" || batch.State == "partially_published" || batch.State == "rejected" ||
+		(batch.State == "publishing" && link.Review) {
 		writeJSON(w, http.StatusOK, batch)
 		return
 	}
@@ -827,12 +830,23 @@ func (s *Server) cleanupUploadFile(ctx context.Context, item store.UploadCleanup
 	}
 	link := store.UploadRequest{ID: item.RequestID, MountID: item.MountID}
 	node, nodeErr := s.store.GetNode(ctx, item.NodeID)
+	if nodeErr != nil {
+		if errors.Is(nodeErr, store.ErrNotFound) {
+			switch file.State {
+			case "publishing":
+				file.State, file.Reason = "unconfirmed", "node_removed"
+			case "reserved", "sealed":
+				file.State, file.Reason = "rejected", "link_inactive"
+			}
+			if err := s.store.UpdateUploadRequestFile(ctx, file); err != nil {
+				return err
+			}
+		}
+		return nodeErr
+	}
 	remote, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
-	if file.State == "publishing" {
-		if nodeErr != nil {
-			return nodeErr
-		}
+	if file.State == "publishing" || file.State == "unconfirmed" {
 		if err := s.reconcileIngressFile(remote, node, link, &file, item.BatchID); err != nil {
 			return err
 		}
@@ -842,12 +856,6 @@ func (s *Server) cleanupUploadFile(ctx context.Context, item store.UploadCleanup
 	}
 	if err := s.store.UpdateUploadRequestFile(ctx, file); err != nil {
 		return err
-	}
-	if errors.Is(nodeErr, store.ErrNotFound) {
-		return nil
-	}
-	if nodeErr != nil {
-		return nodeErr
 	}
 	err = s.callNodeJSON(remote, node, http.MethodDelete, ingressNodePath(link, file.ID), nil, nil, item.BatchID)
 	var nodeError *nodeAPIError

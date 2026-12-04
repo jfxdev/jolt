@@ -9,12 +9,14 @@ export function sameFolder(left: FolderLocation, right: FolderLocation) {
 type FolderShortcutsValue = {
   items: FolderShortcut[];
   refresh: () => Promise<void>;
+  setLabel: (folder: FolderLocation, label: string) => void;
   visit: (folder: FolderLocation) => void;
 };
 
 const FolderShortcutsContext = createContext<FolderShortcutsValue>({
   items: [],
   refresh: async () => {},
+  setLabel: () => {},
   visit: () => {},
 });
 
@@ -38,7 +40,17 @@ export function FolderShortcutsProvider({ children }: {children: ReactNode}) {
       if (lastVisit.current === folder) lastVisit.current = null;
     });
   }, [refresh]);
-  return <FolderShortcutsContext.Provider value={{items, refresh, visit}}>{children}</FolderShortcutsContext.Provider>;
+  const setLabel = useCallback((folder: FolderLocation, label: string) => {
+    sequence.current++;
+    setItems((current) => {
+      const existing = current.find((item) => sameFolder(item, folder));
+      if (!existing) return label ? [...current, { ...folder, label }] : current;
+      return current.flatMap((item) => item === existing
+        ? (label || item.visited_at ? [{ ...item, label }] : [])
+        : [item]);
+    });
+  }, []);
+  return <FolderShortcutsContext.Provider value={{items, refresh, setLabel, visit}}>{children}</FolderShortcutsContext.Provider>;
 }
 
 export function useFolderShortcuts() {

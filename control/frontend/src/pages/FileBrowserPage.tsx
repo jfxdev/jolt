@@ -92,6 +92,7 @@ export default function FileBrowserPage() {
   const routeKey = JSON.stringify([nodeId, mountId, routePath]);
   const currentRoute = useRef({ key: routeKey, path: routePath });
   const readyRoute = useRef("");
+  const refreshPendingFor = useRef("");
   const lastMount = useRef("");
   currentRoute.current = { key: routeKey, path: routePath };
   const [files, setFiles] = useState<FileEntry[]>([]);
@@ -134,6 +135,7 @@ export default function FileBrowserPage() {
   function refreshDirectory() {
     const route = currentRoute.current;
     if (readyRoute.current === route.key) return loadDirectoryRef.current(route.path, false);
+    refreshPendingFor.current = route.key;
   }
 
   function openFolder(path: string) {
@@ -251,9 +253,15 @@ export default function FileBrowserPage() {
       await loadPermissions([path]);
       if (!active) return;
       if (!hasPermissionNow(path, "list")) return;
-      if (sameMount) await loadDirectory(routePath, true);
+      if (sameMount) await loadDirectoryRef.current(routePath, true);
       else await loadFiles(routePath, "", true);
-      if (active && currentRoute.current.key === routeKey) readyRoute.current = routeKey;
+      if (active && currentRoute.current.key === routeKey) {
+        readyRoute.current = routeKey;
+        if (refreshPendingFor.current === routeKey) {
+          refreshPendingFor.current = "";
+          await loadDirectoryRef.current(routePath, false);
+        }
+      }
     })();
     return () => {
       active = false;

@@ -98,7 +98,7 @@ func (s *Store) ListUploadSessions(ctx context.Context, mount string) (out []ent
 			if e != nil {
 				return e
 			}
-			if v.State != "completed" {
+			if v.State != "completed" || v.AwaitsIngressAcknowledgement() {
 				out = append(out, v)
 			}
 		}

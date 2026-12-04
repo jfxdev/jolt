@@ -31,10 +31,13 @@ func (s *Server) admitUpload(w http.ResponseWriter, r *http.Request, mountID, pa
 			if session.State == "rejected" {
 				continue
 			}
-			if !session.ExpiresAt.IsZero() && now.After(session.ExpiresAt) {
+			if !session.AwaitsIngressAcknowledgement() && !session.ExpiresAt.IsZero() && now.After(session.ExpiresAt) {
 				continue
 			}
 			count++
+			if session.State == "completed" {
+				continue
+			}
 			remaining := session.Size
 			if offset, err := s.files.UploadOffset(r.Context(), session.MountID, session.Destination, session.ID); err == nil && offset >= 0 && offset <= remaining {
 				remaining -= offset

@@ -517,6 +517,9 @@ func (s *Service) Search(ctx context.Context, mountID, relative string, options 
 			strings.Count(filepath.ToSlash(relativePath), "/")+1 >= options.MaxDepth
 		finish := func() error {
 			if entry.IsDir() && !access.traversable {
+				if options.Manifest && !result.Truncated {
+					result.Truncated, result.TruncatedReason = true, "unreadable"
+				}
 				return fs.SkipDir
 			}
 			if atDepthLimit {

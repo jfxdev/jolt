@@ -16,10 +16,12 @@ import { Input } from "@/components/ui/input";
 const batchNames: Record<string, string> = {
   uploading: "Em envio", pending_review: "Aguardando revisão", published: "Publicado",
   partially_published: "Publicação parcial", rejected: "Rejeitado", publishing: "Publicação em andamento",
+  publication_unconfirmed: "Publicação sem confirmação",
 };
 const fileNames: Record<string, string> = {
   reserved: "Em envio", sealed: "Recebido", published: "Publicado", rejected: "Recusado",
   publishing: "Publicação em andamento", link_inactive: "Link expirado ou revogado",
+  node_removed: "Publicação sem confirmação do node",
   permission_denied: "Permissão alterada", destination_or_content_rejected: "Destino ou conteúdo recusado pelo node",
 };
 

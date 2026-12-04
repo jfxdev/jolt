@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -163,7 +164,7 @@ func TestUploadReviewUsesCurrentFolderAndFilePermissions(t *testing.T) {
 	}
 	token, _ := randomUploadKey()
 	batchKey, _ := randomUploadKey()
-	link := store.UploadRequest{ID: "req_test", OwnerID: actor.ID, NodeID: "node", MountID: "m",
+	link := store.UploadRequest{ID: "req_test", OwnerID: actor.ID, NodeID: "node", MountID: "m", Review: true,
 		TokenHash: security.Digest(token), MaxFiles: 2, MaxBytes: 2, ExpiresAt: now.Add(time.Hour).Unix()}
 	if err := storage.SaveUploadRequest(ctx, link); err != nil {
 		t.Fatal(err)
@@ -174,6 +175,24 @@ func TestUploadReviewUsesCurrentFolderAndFilePermissions(t *testing.T) {
 			{ID: "upl_restricted", Name: "restricted.txt", Size: 1, State: "sealed"},
 		}}
 	if _, err := storage.CreateUploadBatch(ctx, link, batch); err != nil {
+		t.Fatal(err)
+	}
+	submit := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/public/upload-request/batches/"+batch.ID+"/submit", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("X-Jolt-Batch-Key", batchKey)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		return w
+	}
+	if err := storage.UpdateUploadBatch(ctx, batch.ID, "publishing"); err != nil {
+		t.Fatal(err)
+	}
+	retry := submit()
+	if retry.Code != http.StatusOK || !strings.Contains(retry.Body.String(), `"state":"publishing"`) {
+		t.Fatalf("publishing resubmit: %d %s", retry.Code, retry.Body)
+	}
+	if err := storage.UpdateUploadBatch(ctx, batch.ID, "pending_review"); err != nil {
 		t.Fatal(err)
 	}
 	review := "/api/v1/control-tower/upload-requests/" + link.ID + "/batches/" + batch.ID
@@ -193,11 +212,7 @@ func TestUploadReviewUsesCurrentFolderAndFilePermissions(t *testing.T) {
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("managed receipt after permission removal: %d", w.Code)
 	}
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/public/upload-request/batches/"+batch.ID+"/submit", nil)
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("X-Jolt-Batch-Key", batchKey)
-	w = httptest.NewRecorder()
-	handler.ServeHTTP(w, req)
+	w = submit()
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("public receipt after permission removal: %d", w.Code)
 	}
@@ -304,6 +319,9 @@ func TestExpiredUploadCleanupReconcilesBeforeDiscarding(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if err := storage.DeleteNode(ctx, link.NodeID); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("node removal with unresolved publications: %v", err)
+	}
 	client := &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
 		switch request.Method {
 		case http.MethodGet:
@@ -336,6 +354,9 @@ func TestExpiredUploadCleanupReconcilesBeforeDiscarding(t *testing.T) {
 		!stored.Files[0].Cleaned || !stored.Files[1].Cleaned {
 		t.Fatalf("reconciled batch: %+v %v", stored, err)
 	}
+	if err := storage.DeleteNode(ctx, link.NodeID); err != nil {
+		t.Fatalf("node removal after cleanup: %v", err)
+	}
 }
 
 func TestScheduleRefreshesPreviousJobBeforeClaim(t *testing.T) {
@@ -360,8 +381,22 @@ func TestScheduleRefreshesPreviousJobBeforeClaim(t *testing.T) {
 	if err := storage.ClaimScheduleSlot(ctx, schedule, run, now); err != nil {
 		t.Fatal(err)
 	}
+	ready := schedule
+	ready.ID, ready.NextAt = "ready-schedule", now.Unix()
+	if err := storage.CreateSchedule(ctx, ready); err != nil {
+		t.Fatal(err)
+	}
+	readyRunID := ready.ID + "-" + strconv.FormatInt(now.Unix(), 10)
+	readyJobID := signedTransferJobID("service_account", ready.AccountID, readyRunID, ready.DestinationNodeID)
+	var readyAdmitted atomic.Bool
 	client := &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
 		id := strings.TrimPrefix(request.URL.Path, "/api/v1/jobs/")
+		if id == readyJobID {
+			readyAdmitted.Store(true)
+		}
+		if id == run.JobID && !readyAdmitted.Load() {
+			t.Error("the unblocked schedule had to wait for an unrelated prior run")
+		}
 		body := fmt.Sprintf(`{"job_id":%q,"state":"completed"}`, id)
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
 	})}
@@ -370,6 +405,9 @@ func TestScheduleRefreshesPreviousJobBeforeClaim(t *testing.T) {
 	runs, err := storage.ScheduleRuns(ctx, schedule.ID)
 	if err != nil || len(runs) != 2 || runs[1].State != "completed" || runs[0].State != "completed" {
 		t.Fatalf("scheduled runs: %+v %v", runs, err)
+	}
+	if !readyAdmitted.Load() {
+		t.Fatal("the unblocked schedule did not dispatch")
 	}
 }
 

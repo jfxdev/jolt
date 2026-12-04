@@ -2130,6 +2130,19 @@ func (s *Store) DeleteNode(ctx context.Context, id string) error {
 	if exists == 0 {
 		return ErrNotFound
 	}
+	var pendingIngress bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(
+		SELECT 1 FROM upload_request_files f
+		JOIN upload_request_batches b ON b.id=f.batch_id
+		JOIN upload_requests r ON r.id=b.request_id WHERE r.node_id=? AND f.cleaned=0)`, id).Scan(&pendingIngress); err != nil {
+		return err
+	}
+	if pendingIngress {
+		return ErrConflict
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE upload_requests SET revoked_at=? WHERE node_id=? AND revoked_at=0`, time.Now().Unix(), id); err != nil {
+		return err
+	}
 	// Connections contain Control Tower orchestration material (including an
 	// encrypted invite secret) and cannot outlive either registered node.
 	if _, err := tx.ExecContext(ctx, `DELETE FROM connections WHERE issuer_node_id=? OR target_node_id=?`, id, id); err != nil {

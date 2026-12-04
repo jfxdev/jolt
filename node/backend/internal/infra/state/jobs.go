@@ -354,18 +354,19 @@ func (s *Store) ListJobObservations(ctx context.Context, state, before string, r
 				return err
 			}
 			id := ids[i]
+			if state == "failed" && s.index["jobs"][id].FailedAt.Before(recentFailure) {
+				continue
+			}
+			if len(out) == limit {
+				last := out[len(out)-1].ID
+				next = s.index["jobs"][last].Order + "|" + last
+				break
+			}
 			job, err := get[entities.Job](s, "jobs", id)
 			if err != nil {
 				return err
 			}
-			if state == "failed" && job.UpdatedAt.Before(recentFailure) {
-				continue
-			}
 			out = append(out, job)
-			if len(out) == limit && i > 0 {
-				next = s.index["jobs"][id].Order + "|" + id
-				break
-			}
 		}
 		return nil
 	})

@@ -243,10 +243,18 @@ func (s *Store) CreateUploadBatch(ctx context.Context, link UploadRequest, batch
 	if files > link.MaxFiles {
 		return batch, ErrUploadRequestQuota
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO upload_request_batches(`+uploadBatchFields+`) VALUES(?,?,?,?,?)`,
-		batch.ID, link.ID, batch.KeyHash, batch.State, batch.CreatedAt)
+	inserted, err := tx.ExecContext(ctx, `INSERT INTO upload_request_batches(`+uploadBatchFields+`)
+		SELECT ?,?,?,?,? FROM upload_requests WHERE id=? AND revoked_at=0`,
+		batch.ID, link.ID, batch.KeyHash, batch.State, batch.CreatedAt, link.ID)
 	if err != nil {
 		return batch, err
+	}
+	count, err := inserted.RowsAffected()
+	if err != nil {
+		return batch, err
+	}
+	if count != 1 {
+		return batch, ErrNotFound
 	}
 	for _, file := range batch.Files {
 		_, err = tx.ExecContext(ctx, `INSERT INTO upload_request_files(id,batch_id,name,size,state) VALUES(?,?,?,?,?)`, file.ID, batch.ID, file.Name, file.Size, file.State)
@@ -299,12 +307,13 @@ func (s *Store) RecordUploadCleanup(ctx context.Context, id string, retryAt int6
 
 func (s *Store) FinalizeExpiredUploadBatches(ctx context.Context, now int64) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE upload_request_batches AS batch SET state=CASE
+		WHEN EXISTS (SELECT 1 FROM upload_request_files f WHERE f.batch_id=batch.id AND f.state='unconfirmed') THEN 'publication_unconfirmed'
 		WHEN NOT EXISTS (SELECT 1 FROM upload_request_files f WHERE f.batch_id=batch.id AND f.state='published') THEN 'rejected'
 		WHEN EXISTS (SELECT 1 FROM upload_request_files f WHERE f.batch_id=batch.id AND f.state='rejected') THEN 'partially_published'
 		ELSE 'published' END
-		WHERE batch.state IN ('uploading','pending_review','publishing')
+		WHERE batch.state IN ('uploading','pending_review','publishing','publication_unconfirmed')
 		AND EXISTS (SELECT 1 FROM upload_requests r WHERE r.id=batch.request_id AND (r.revoked_at>0 OR r.expires_at<=?))
-		AND NOT EXISTS (SELECT 1 FROM upload_request_files f WHERE f.batch_id=batch.id AND f.state NOT IN ('published','rejected'))`, now)
+		AND NOT EXISTS (SELECT 1 FROM upload_request_files f WHERE f.batch_id=batch.id AND f.state NOT IN ('published','rejected','unconfirmed'))`, now)
 	return err
 }
 

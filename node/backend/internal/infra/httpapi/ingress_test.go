@@ -37,7 +37,7 @@ func TestStagedUploadIsPrivateUntilPublication(t *testing.T) {
 		t.Fatal(err)
 	}
 	identity := entities.Identity{NodeID: "node"}
-	cfg := config.Config{ControlTowerToken: "secret", UploadMaxSessions: 16, UploadMaxReservedBytes: 1 << 20, UploadSessionTTL: time.Hour}
+	cfg := config.Config{ControlTowerToken: "secret", UploadMaxSessions: 1, UploadMaxReservedBytes: 1 << 20, UploadSessionTTL: time.Hour}
 	handler := New(cfg, identity, files, jobs.New(storage, files), pairing.New(storage, identity), grants.New(storage, files), slog.New(slog.NewTextHandler(io.Discard, nil)), storage, metrics.NewRegistry())
 	base := "/api/v1/ingress/m/req_test/upl_test"
 	regular := "/api/v1/mounts/m/files/uploads"
@@ -95,9 +95,11 @@ func TestStagedUploadIsPrivateUntilPublication(t *testing.T) {
 		if !strings.Contains(receipt.Body.String(), completed.PublishChecksum) || !strings.Contains(receipt.Body.String(), `"state":"completed"`) {
 			t.Fatalf("expired %s publication result: %s", current, receipt.Body)
 		}
+		call(http.MethodPut, "/api/v1/ingress/m/req_test/upl_next", `{"path":"next.txt","size":3}`, http.StatusTooManyRequests)
 	}
 	call(http.MethodDelete, base, "", http.StatusNoContent)
 	call(http.MethodGet, base+"/publication", "", http.StatusNotFound)
+	call(http.MethodPut, "/api/v1/ingress/m/req_test/upl_next", `{"path":"next.txt","size":3}`, http.StatusCreated)
 	if bytes, err := os.ReadFile(filepath.Join(root, "notes.txt")); err != nil || string(bytes) != "abc" {
 		t.Fatalf("published file = %q, %v", bytes, err)
 	}

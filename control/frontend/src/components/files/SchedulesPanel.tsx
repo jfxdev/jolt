@@ -111,7 +111,9 @@ export function SchedulesPanel({ recipes }: { recipes: TransferRecipe[] }) {
     setBusy(true);
     try {
       const changed = await api.setScheduleEnabled(item.schedule.id, !item.schedule.enabled);
+      scheduleRequest.current++;
       setItems((list) => list.map((row) => row.schedule.id === changed.schedule.id ? changed : row));
+      await load();
     } catch (error) { handleError(error); }
     finally { setBusy(false); }
   }
