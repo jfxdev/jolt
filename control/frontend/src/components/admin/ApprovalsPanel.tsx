@@ -2,11 +2,13 @@ import { useCallback, useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
+import { isFeatureDisabled } from "@/lib/features";
 import { askedByAgent, decisionMessage, describePending, operationLabel, remainingLabel, stateLabel } from "@/lib/approvals";
 import type { PendingOperation } from "@/lib/types";
 import { useApiError } from "@/hooks/useApiError";
 import { useAuth } from "@/context/AuthContext";
 import { useConfirm, usePrompt } from "@/context/ConfirmProvider";
+import { useFeature } from "@/context/FeaturesContext";
 import { usePermissions } from "@/context/PermissionsContext";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -24,7 +26,11 @@ export function ApprovalsPanel({ active }: { active: boolean }) {
   const { user } = useAuth();
   const { hasPermission } = usePermissions();
   const canDecide = hasPermission("control-tower/approvals", "sudo");
-  const [enabled, setEnabled] = useState<boolean>();
+  const feature = useFeature("approvals");
+  // The server can still refuse with approvals_disabled, e.g. after a restart
+  // with the feature off; then the panel stops asking until it is remounted.
+  const [refused, setRefused] = useState(false);
+  const enabled = feature === undefined ? undefined : feature && !refused;
   const [items, setItems] = useState<PendingOperation[]>([]);
   const [now, setNow] = useState(() => Date.now());
   const [busy, setBusy] = useState("");
@@ -39,25 +45,10 @@ export function ApprovalsPanel({ active }: { active: boolean }) {
         setItems(exact ? [exact, ...pending] : pending);
       }
     } catch (error) {
-      handleError(error);
+      if (isFeatureDisabled(error)) setRefused(true);
+      else handleError(error);
     }
   }, [handleError, selected]);
-
-  useEffect(() => {
-    if (!active) return;
-    let cancelled = false;
-    void api
-      .about()
-      .then((about) => {
-        if (!cancelled) setEnabled(about.features?.approvals === true);
-      })
-      .catch(() => {
-        if (!cancelled) setEnabled(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [active]);
 
   useEffect(() => {
     if (!active || !enabled) return;

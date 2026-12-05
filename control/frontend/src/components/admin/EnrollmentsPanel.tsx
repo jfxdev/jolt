@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { remainingLabel } from "@/lib/approvals";
+import { isFeatureDisabled } from "@/lib/features";
 import {
   NODE_YAML_SNIPPET,
   clampMinutes,
@@ -25,6 +26,7 @@ const POLL_MS = 10_000;
 // How a node joins the Control Tower's authority: an administrator makes a
 // one-use token, hands it to the node, and the node does the rest. When a
 // token asks for it, a person compares the node's fingerprint and approves.
+// Mount it only when managed TLS is on; the routes answer 404 otherwise.
 export function EnrollmentsPanel() {
   const handleError = useApiError();
   const confirm = useConfirm();
@@ -37,6 +39,7 @@ export function EnrollmentsPanel() {
   const [minutes, setMinutes] = useState(15);
   const [busy, setBusy] = useState("");
   const [now, setNow] = useState(() => Date.now());
+  const [refused, setRefused] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -45,11 +48,13 @@ export function EnrollmentsPanel() {
       setPending(nextPending.items ?? []);
       setNow(Date.now());
     } catch (error) {
-      handleError(error);
+      if (isFeatureDisabled(error)) setRefused(true);
+      else handleError(error);
     }
   }, [handleError]);
 
   useEffect(() => {
+    if (refused) return;
     void load();
     const refresh = window.setInterval(() => void load(), POLL_MS);
     const tick = window.setInterval(() => setNow(Date.now()), 1000);
@@ -57,7 +62,7 @@ export function EnrollmentsPanel() {
       window.clearInterval(refresh);
       window.clearInterval(tick);
     };
-  }, [load]);
+  }, [load, refused]);
 
   async function create() {
     setBusy("create");
@@ -133,6 +138,14 @@ export function EnrollmentsPanel() {
       setBusy("");
       await load();
     }
+  }
+
+  if (refused) {
+    return (
+      <p className="text-sm text-muted-foreground" role="status" data-testid="enrollments-disabled">
+        A adesão de nodes não está habilitada neste Control Tower (CONTROL_TOWER_TLS_MODE=managed).
+      </p>
+    );
   }
 
   return (

@@ -24,6 +24,16 @@ export function useBuildInfo() {
   return useContext(FeaturesContext).build;
 }
 
+type Feature = keyof NonNullable<BuildInfo["features"]>;
+
+// Whether an optional feature is on: undefined while the answer is pending,
+// false when discovery failed, so nothing calls a route the server may refuse.
+export function useFeature(name: Feature): boolean | undefined {
+  const { build, failed } = useContext(FeaturesContext);
+  if (build) return build.features?.[name] === true;
+  return failed ? false : undefined;
+}
+
 export function FeatureDiscoveryError() {
   const { failed, retry } = useContext(FeaturesContext);
   if (!failed) return null;
