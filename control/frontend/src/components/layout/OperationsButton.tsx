@@ -1,10 +1,12 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Activity } from "lucide-react";
 import { Link } from "react-router-dom";
 import { useNodes } from "@/context/NodesContext";
 import { usePermissions } from "@/context/PermissionsContext";
+import { useFeature } from "@/context/FeaturesContext";
 import { api } from "@/lib/api";
 import { runLimited } from "@/lib/concurrency";
+import { isFeatureDisabled } from "@/lib/features";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import JobsPage from "@/pages/JobsPage";
@@ -19,6 +21,9 @@ export function OperationsButton() {
   const [open, setOpen] = useState(false);
   const [counts, setCounts] = useState({ active: 0, pending: 0, partial: false });
   const canReview = hasPermission("control-tower/approvals", "list");
+  const approvals = useFeature("approvals") === true;
+  // Set once the server refuses with approvals_disabled, so later polls skip it.
+  const approvalsRefused = useRef(false);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -34,14 +39,16 @@ export function OperationsButton() {
           pending += pendingStates.reduce((total, state) => total + (result.counts[state] || 0), 0);
         } catch { partial = true; }
       });
-      tasks.push(async () => {
+      if (approvals && !approvalsRefused.current) tasks.push(async () => {
         try {
           const response = await api.pendingOperations(
             { state: "pending", mine: !canReview },
             AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]),
           );
           pending += response.items.length;
-        } catch { /* Approvals can be disabled. */ }
+        } catch (error) {
+          if (isFeatureDisabled(error)) approvalsRefused.current = true;
+        }
       });
       tasks.push(async () => {
         try {
@@ -59,7 +66,7 @@ export function OperationsButton() {
     void poll();
     const timer = window.setInterval(() => void poll(), 15000);
     return () => { controller.abort(); window.clearInterval(timer); };
-  }, [nodes, canReview]);
+  }, [nodes, canReview, approvals]);
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
@@ -73,7 +80,7 @@ export function OperationsButton() {
           <span>{counts.active} ativas · {counts.pending} pendências{counts.partial ? " · cobertura parcial" : ""}</span>
           <Button variant="link" size="sm" render={<Link to="/jobs" onClick={() => setOpen(false)} />}>Abrir página de jobs</Button>
           <Button variant="link" size="sm" render={<Link to="/alerts" onClick={() => setOpen(false)} />}>Alertas {unread > 0 && `(${unread})`}</Button>
-          {canReview && <Button variant="link" size="sm" render={<Link to="/access?tab=approvals" onClick={() => setOpen(false)} />}>Revisar aprovações</Button>}
+          {canReview && approvals && <Button variant="link" size="sm" render={<Link to="/access?tab=approvals" onClick={() => setOpen(false)} />}>Revisar aprovações</Button>}
         </div>
         <JobsPage embedded />
       </DialogContent>}

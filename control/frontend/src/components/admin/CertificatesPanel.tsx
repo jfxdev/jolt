@@ -7,6 +7,7 @@ import { formatDate } from "@/lib/format";
 import { useApiError } from "@/hooks/useApiError";
 import { Badge } from "@/components/ui/badge";
 import { usePermissions } from "@/context/PermissionsContext";
+import { useFeature } from "@/context/FeaturesContext";
 import { CertificateOperations } from "@/components/admin/CertificateOperations";
 import { EnrollmentsPanel } from "@/components/admin/EnrollmentsPanel";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -25,7 +26,7 @@ export function CertificatesPanel({ active }: { active: boolean }) {
   const handleError = useApiError();
   const { hasPermission } = usePermissions();
   const canEnroll = hasPermission("control-tower/enrollments", "sudo");
-  const [enabled, setEnabled] = useState<boolean>();
+  const enabled = useFeature("managed_tls");
   const [inventory, setInventory] = useState<CertificateInventory>();
   const [keys, setKeys] = useState<AuthorizationKeys>();
   const [now, setNow] = useState(() => Date.now());
@@ -42,24 +43,11 @@ export function CertificatesPanel({ active }: { active: boolean }) {
   }, [handleError]);
 
   useEffect(() => {
-    if (!active) return;
-    let cancelled = false;
-    void api
-      .about()
-      .then((about) => {
-        if (!cancelled) setEnabled(about.features?.managed_tls === true);
-      })
-      .catch(() => {
-        if (!cancelled) setEnabled(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [active]);
-
-  useEffect(() => {
     if (!active || !enabled) return;
-    void load();
+    // One tick later, so StrictMode's mount, unmount and mount in development
+    // still sends a single request.
+    const timer = window.setTimeout(() => void load(), 0);
+    return () => window.clearTimeout(timer);
   }, [active, enabled, load]);
 
   async function copyYaml() {
@@ -122,7 +110,7 @@ export function CertificatesPanel({ active }: { active: boolean }) {
         })}
       </ul>
       {inventory && <CertificateOperations inventory={inventory} now={now} onChanged={load} />}
-      {canEnroll && <EnrollmentsPanel />}
+      {canEnroll && enabled && <EnrollmentsPanel />}
       {keys && (
         <div className="grid gap-2" data-testid="node-yaml">
           <h2 className="text-sm font-medium">Chaves públicas para o YAML de um node</h2>
