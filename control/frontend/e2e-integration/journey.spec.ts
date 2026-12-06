@@ -138,10 +138,12 @@ test("real HTTPS browser journey with two nodes", async ({ page, browser }) => {
   await page.getByRole("option", { name: /Node B/ }).click();
   await transfer.getByRole("button", { name: "Gerar prévia", exact: true }).click();
   await transfer.getByRole("button", { name: "Confirmar transferência", exact: true }).click();
-  await expect(transfer.getByText(/Job .* criado no node de destino/)).toBeVisible();
+  await expect(transfer).toHaveCount(0);
+  const tracker = page.getByRole("complementary", { name: "Transferências" });
+  await expect(tracker).toContainText("2 itens");
   await expectContent(page, nodeB, smallName, `payload-${suffix}`);
   await expectContent(page, nodeB, `${folderName}/nested.txt`, `nested-${suffix}`);
-  await transfer.getByRole("button", { name: "Fechar", exact: true }).click();
+  await tracker.getByRole("button", { name: "Fechar transferências", exact: true }).click();
 
   await page.reload();
   await page.getByRole("row").filter({ hasText: smallName }).click({ button: "right" });

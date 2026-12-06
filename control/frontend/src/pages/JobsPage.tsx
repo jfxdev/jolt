@@ -32,6 +32,7 @@ import {
 import { ApprovalDetails } from "@/components/workspace/ApprovalDetails";
 import { JobDetails } from "@/components/workspace/JobDetails";
 import { runLimited } from "@/lib/concurrency";
+import { stateVariant } from "@/lib/jobs";
 import { useNodes } from "@/context/NodesContext";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -57,17 +58,6 @@ const NODE_JOB_LIMIT = 500;
 // A node that accepts the connection but never answers must not hold back the
 // jobs of the others: its request is aborted and reported as unavailable.
 const NODE_REQUEST_TIMEOUT_MS = 15_000;
-
-function stateVariant(
-  state: string,
-): "default" | "secondary" | "destructive" | "success" | "warning" {
-  if (state === "completed") return "success";
-  if (["failed", "canceled"].includes(state)) return "destructive";
-  if (["completed_with_warnings", "waiting_user_decision"].includes(state))
-    return "warning";
-  if (["running", "queued"].includes(state)) return "default";
-  return "secondary";
-}
 
 function stateIcon(state: string): LucideIcon {
   if (state === "completed") return Check;

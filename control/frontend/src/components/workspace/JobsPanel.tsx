@@ -8,6 +8,7 @@ import { useApiError } from "@/hooks/useApiError";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { formatBytes, formatETA } from "@/lib/format";
 import { pageCount, pageSlice } from "@/lib/jobs-list";
+import { stateVariant } from "@/lib/jobs";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -48,17 +49,6 @@ function jobIcon(type: string) {
   return "→";
 }
 
-function stateVariant(
-  state: string,
-): "default" | "secondary" | "destructive" | "success" | "warning" {
-  if (["completed"].includes(state)) return "success";
-  if (["failed", "canceled"].includes(state)) return "destructive";
-  if (["completed_with_warnings", "waiting_user_decision"].includes(state))
-    return "warning";
-  if (["running", "queued"].includes(state)) return "default";
-  return "secondary";
-}
-
 function isRemoteTransfer(job: Job) {
   return job.type === "transfer_pull" || job.type === "transfer_pull_directory";
 }
@@ -68,7 +58,7 @@ function progressPercent(job: Job) {
   return Math.min(100, Math.max(0, ((job.bytes_completed || 0) / job.bytes_total) * 100));
 }
 
-function JobProgress({ job }: { job: Job }) {
+export function JobProgress({ job }: { job: Job }) {
   const percent = progressPercent(job);
   if (percent == null)
     return <span className="text-xs text-muted-foreground">—</span>;
@@ -83,7 +73,7 @@ function JobProgress({ job }: { job: Job }) {
   );
 }
 
-function JobTransferDetails({ job }: { job: Job }) {
+export function JobTransferDetails({ job }: { job: Job }) {
   return (
     <div className="grid gap-1 text-xs text-muted-foreground">
       <span>
