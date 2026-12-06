@@ -11,6 +11,7 @@ import { useConfirm } from "@/context/ConfirmProvider";
 import { formatBytes } from "@/lib/format";
 import { bulkRemoveDescription, destructivePlanDescription, planUnavailable, type DestructivePlan } from "@/lib/destructive-plan";
 import { runLimited } from "@/lib/concurrency";
+import { withoutNested } from "@/lib/paths";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -400,7 +401,11 @@ export default function FileBrowserPage() {
           query,
           type: type || undefined,
         });
-        if (searchSequence.current === sequence) setSearchResult(result);
+        if (searchSequence.current === sequence) {
+          // Rows picked while the search ran may not be among its results.
+          setSelectedEntries([]);
+          setSearchResult(result);
+        }
       } catch (error) {
         if (searchSequence.current === sequence) {
           handleError(error);
@@ -542,13 +547,25 @@ export default function FileBrowserPage() {
   // Several entries are removed after one confirmation of the totals. Folders
   // are planned first, so nothing is removed before the operator agrees; a
   // folder that needs approval files its request while planning.
-  async function removeEntries(entries: FileEntry[]) {
-    if (entries.length === 1) return removeEntry(entries[0]);
-    if (!mount || !entries.length || removing.current) return;
+  async function removeEntries(selection: FileEntry[]) {
+    if (!mount || !selection.length) return;
+    // One removal at a time, single or bulk: a second confirmation would take
+    // over the first one's and leave it waiting forever.
+    if (removing.current) {
+      toast.info("Aguarde a remoção em andamento.");
+      return;
+    }
     removing.current = true;
     setRemovingSelection(true);
-    const planning = toast.loading("Calculando o que será removido…");
+    // Entries inside a selected folder go with it.
+    const entries = withoutNested(selection);
+    let planning: string | number | undefined;
     try {
+      if (entries.length === 1) {
+        await removeEntry(entries[0]);
+        return;
+      }
+      planning = toast.loading("Calculando o que será removido…");
       const plans: { entry: FileEntry; plan: DestructivePlan }[] = [];
       const direct: FileEntry[] = [];
       let pending = 0;
@@ -631,7 +648,7 @@ export default function FileBrowserPage() {
         handleError({ ...first, message: `Não foi possível remover ${failures.length} de ${count} itens. ${first?.message || ""}`.trim() });
       }
     } finally {
-      toast.dismiss(planning);
+      if (planning !== undefined) toast.dismiss(planning);
       removing.current = false;
       setRemovingSelection(false);
     }

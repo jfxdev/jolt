@@ -2,8 +2,9 @@ import { expect, test, type Page } from "@playwright/test";
 
 type Mode = "plan" | "unavailable" | "changed" | "pending" | "partial";
 
-async function fixture(page: Page, mode: Mode) {
+async function fixture(page: Page, mode: Mode, options: { searchDelay?: number; planDelay?: number } = {}) {
   const calls = { plans: [] as unknown[], confirms: [] as { path: string; key: string | null; body: unknown }[], direct: [] as string[] };
+  const wait = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
   const now = "2026-11-05T12:00:00Z";
   await page.route("**/api/**", async (route) => {
     const request = route.request(),
@@ -32,6 +33,7 @@ async function fixture(page: Page, mode: Mode) {
       return json({ items: [{ mount_id: "media", name: "Arquivos", enabled: true, published: true, mode: "read_write", state: "available", readable: true, writable: true }] });
     if (path.endsWith("/files/destructive-plans")) {
       calls.plans.push(request.postDataJSON());
+      await wait(options.planDelay);
       if (mode === "unavailable") return json({ error: { code: "resource_not_found", message: "Recurso do node não permitido." } }, 404);
       if (mode === "pending")
         return json({ pending_operation_id: "pop_1", state: "pending_approval", expires_at: "2026-11-05T12:05:00Z", operation: "delete", files: 2, bytes: 2048 }, 202);
@@ -47,8 +49,15 @@ async function fixture(page: Page, mode: Mode) {
       if (mode === "partial") return json({ error: { code: "mount_read_only", message: "O mount não permite alterações." } }, 409);
       return json({ job_id: "job_2", state: "queued" }, 202);
     }
-    if (path.endsWith("/files/search"))
+    if (path.endsWith("/files/search")) {
+      await wait(options.searchDelay);
+      if (url.searchParams.get("query") === "pasta")
+        return json({ entries: [
+          { name: "pasta", path: "pasta", type: "directory", size: 4096, modified_at: now },
+          { name: "dentro.txt", path: "pasta/dentro.txt", type: "file", size: 3, modified_at: now },
+        ], scanned: 3, truncated: false });
       return json({ entries: [{ name: "foto.jpg", path: "foto.jpg", type: "file", size: 9, modified_at: now }], scanned: 3, truncated: false });
+    }
     if (path.endsWith("/files"))
       return json({
         items: [
@@ -217,4 +226,45 @@ test("a search drops the selection, so no hidden entry can be removed", async ({
   await expect(page.getByRole("checkbox", { name: "Selecionar nota.txt", exact: true })).toHaveCount(0);
   await expect(page.getByText(/itens? selecionados?/)).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Remover", exact: true })).toHaveCount(0);
+});
+
+test("rows picked while a search runs are dropped when its results arrive", async ({ page }) => {
+  await fixture(page, "plan", { searchDelay: 1500 });
+  await page.goto("/nodes/a/mounts/media");
+  await page.getByRole("textbox", { name: "Buscar em Arquivos" }).fill("foto");
+  await page.getByRole("checkbox", { name: "Selecionar nota.txt", exact: true }).check();
+  await page.getByRole("checkbox", { name: "Selecionar foto.jpg", exact: true }).check();
+  await expect(page.getByText("2 itens selecionados")).toBeVisible();
+  await expect(page.getByRole("checkbox", { name: "Selecionar nota.txt", exact: true })).toHaveCount(0);
+  await expect(page.getByText(/itens? selecionados?/)).toHaveCount(0);
+});
+
+test("an entry inside a selected folder goes with the folder, not on its own", async ({ page }) => {
+  const calls = await fixture(page, "plan");
+  await page.goto("/nodes/a/mounts/media");
+  await page.getByRole("textbox", { name: "Buscar em Arquivos" }).fill("pasta");
+  await page.getByRole("checkbox", { name: "Selecionar dentro.txt", exact: true }).check();
+  await page.getByRole("checkbox", { name: "Selecionar pasta", exact: true }).check();
+  await page.getByRole("button", { name: "Remover", exact: true }).click();
+  const dialog = page.getByRole("alertdialog");
+  await expect(dialog).toContainText("Remover a pasta “pasta”?");
+  await dialog.getByRole("button", { name: "Remover pasta" }).click();
+  await expect.poll(() => calls.confirms.length).toBe(1);
+  expect(calls.plans).toEqual([{ operation: "delete", source_path: "pasta" }]);
+  expect(calls.direct).toHaveLength(0);
+});
+
+test("a removal waits for the one in progress instead of taking over its confirmation", async ({ page }) => {
+  const calls = await fixture(page, "plan", { planDelay: 2000 });
+  await selectPastaAndNota(page);
+  await page.getByRole("button", { name: "Remover", exact: true }).click();
+  await expect(page.getByText("Calculando o que será removido…")).toBeVisible();
+  await page.getByRole("row", { name: "Ações para foto.jpg" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Remover" }).click();
+  await expect(page.getByText("Aguarde a remoção em andamento.")).toBeVisible();
+  const dialog = page.getByRole("alertdialog");
+  await expect(dialog).toContainText("Remover 2 itens?");
+  await dialog.getByRole("button", { name: "Remover itens" }).click();
+  await expect.poll(() => calls.confirms.length + calls.direct.length).toBe(2);
+  expect(calls.direct).toEqual(["nota.txt?recursive=false"]);
 });

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeftRight, PanelRightClose, PanelRightOpen, X } from "lucide-react";
 import { Link } from "react-router-dom";
 import { api } from "@/lib/api";
-import { FINAL_JOB_STATES, jobActions, stateVariant } from "@/lib/jobs";
+import { FINAL_JOB_STATES, isOlderUpdate, jobActions, stateVariant } from "@/lib/jobs";
 import type { Job } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { isUnauthorized } from "@/context/AuthContext";
@@ -35,7 +35,7 @@ export function TransferTracker() {
       const key = transferKey(nodeId, job.job_id);
       const current = previous[key];
       // The stream replays older events of the job: never step back in time.
-      if (current?.updated_at && job.updated_at && job.updated_at < current.updated_at) return previous;
+      if (current && isOlderUpdate(job.updated_at, current.updated_at)) return previous;
       return { ...previous, [key]: job };
     });
   }, []);
@@ -154,7 +154,14 @@ function TrackedTransferCard({ transfer, job, live, onJob, onRemove }: {
   const { hasPermission, loadPermissions } = usePermissions();
   const handleError = useApiError();
   const confirm = useConfirm();
-  const [error, setError] = useState("");
+  // A read error belongs to the job state it failed to refresh: once the stream
+  // or a later read brings a newer state, the error no longer applies.
+  const [failure, setFailure] = useState<{ message: string; job: Job | null } | null>(null);
+  const error = failure && failure.job === job ? failure.message : "";
+  const current = useRef(job);
+  useEffect(() => {
+    current.current = job;
+  });
   const [busy, setBusy] = useState(false);
   const { nodeId, jobId } = transfer;
   const node = nodes.find((item) => item.node_id === nodeId);
@@ -162,14 +169,17 @@ function TrackedTransferCard({ transfer, job, live, onJob, onRemove }: {
   const finished = !!job && FINAL_JOB_STATES.has(job.state);
 
   const load = useCallback(async (signal?: AbortSignal) => {
+    // A read that fails after a newer state arrived reports on that older state,
+    // so its error stays hidden.
+    const started = current.current;
     try {
       const next = await api.job(nodeId, jobId, signal);
-      if (!signal?.aborted) { onJob(nodeId, next); setError(""); }
-    } catch (failure) {
+      if (!signal?.aborted) { onJob(nodeId, next); setFailure(null); }
+    } catch (reason) {
       if (signal?.aborted) return;
       // An expired session must sign the person out, as everywhere else.
-      if (isUnauthorized(failure)) handleError(failure);
-      setError((failure as Error).message);
+      if (isUnauthorized(reason)) handleError(reason);
+      setFailure({ message: (reason as Error).message, job: started });
     }
   }, [nodeId, jobId, onJob, handleError]);
 

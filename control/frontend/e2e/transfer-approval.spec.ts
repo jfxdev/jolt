@@ -199,3 +199,11 @@ test("a job the panel cannot read reports why and can still be dismissed", async
   await panel.getByRole("button", { name: "Dispensar obras" }).click();
   await expect(panel).toHaveCount(0);
 });
+
+test("a read error clears once the stream brings the job back", async ({ page }) => {
+  const calls = await fixture(page, { createAnswer: "job", destinationStream: "completes", jobAnswer: 502 });
+  const panel = await confirmMove(page, calls);
+  await expect(panel).toContainText("completed");
+  await expect(panel.getByRole("alert")).toHaveCount(0);
+  await expect(panel.getByRole("button", { name: "Dispensar obras" })).toBeVisible();
+});

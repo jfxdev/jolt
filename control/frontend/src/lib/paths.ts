@@ -19,3 +19,13 @@ export function relativeToGrant(
   if (value === base) return "";
   return value.startsWith(`${base}/`) ? value.slice(base.length + 1) : null;
 }
+
+/**
+ * Drops every entry that lies inside another selected folder: removing the
+ * folder already removes it, and a separate request for it would race the
+ * folder's and fail.
+ */
+export function withoutNested<T extends { path: string; type: string }>(entries: T[]): T[] {
+  const folders = entries.filter((entry) => entry.type === "directory").map((entry) => `${entry.path}/`);
+  return entries.filter((entry) => !folders.some((folder) => entry.path.startsWith(folder)));
+}
