@@ -3,13 +3,14 @@ import { Link, useParams, useSearchParams } from "react-router-dom";
 import { ArrowUpDown, ChartColumn, Copy, FolderArchive, MoreHorizontal, MoveRight, Trash2, Columns2, Search, Inbox } from "lucide-react";
 import { api } from "@/lib/api";
 import { fileEntryDisplayName, safeDisplayName } from "@/lib/display-name";
-import type { DiskUsageResponse, FileEntry, FolderLocation, Mount, SearchResponse } from "@/lib/types";
+import type { ApiError, DiskUsageResponse, FileEntry, FolderLocation, Mount, SearchResponse } from "@/lib/types";
 import { useWorkspace } from "@/context/WorkspaceContext";
 import { usePermissions } from "@/context/PermissionsContext";
 import { useApiError } from "@/hooks/useApiError";
 import { useConfirm } from "@/context/ConfirmProvider";
 import { formatBytes } from "@/lib/format";
-import { destructivePlanDescription, planUnavailable, type DestructivePlan } from "@/lib/destructive-plan";
+import { bulkRemoveDescription, destructivePlanDescription, planUnavailable, type DestructivePlan } from "@/lib/destructive-plan";
+import { runLimited } from "@/lib/concurrency";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -45,6 +46,8 @@ import { FolderFavorite } from "@/components/files/FolderFavorite";
 import { DestinationPanel } from "@/components/files/DestinationPanel";
 import { FolderComparison } from "@/components/files/FolderComparison";
 import { useFolderShortcuts } from "@/context/FolderShortcutsContext";
+import { useTransferTracker } from "@/context/TransferTrackerContext";
+import { cn } from "@/lib/utils";
 import { useBuildInfo } from "@/context/FeaturesContext";
 import { useIsMobile } from "@/hooks/use-mobile";
 
@@ -59,6 +62,7 @@ export default function FileBrowserPage() {
   const { mountId } = useParams();
   const [routeQuery, setRouteQuery] = useSearchParams();
   const { visit } = useFolderShortcuts();
+  const tracker = useTransferTracker();
   const mobile = useIsMobile();
   const build = useBuildInfo();
   const [destinationOpen, setDestinationOpen] = useState(false);
@@ -109,6 +113,10 @@ export default function FileBrowserPage() {
   targetRef.current = `${nodeId}:${mountId}`;
   const [newDirectory, setNewDirectory] = useState("");
   const [selectedEntries, setSelectedEntries] = useState<FileEntry[]>([]);
+  // A bulk removal plans and confirms over several requests; a second click
+  // meanwhile would plan, and file approval requests, twice.
+  const removing = useRef(false);
+  const [removingSelection, setRemovingSelection] = useState(false);
   const [transfer, setTransfer] = useState<TransferSelection | null>(null);
   const [transferLimit, setTransferLimit] = useState(1000);
   const [preview, setPreview] = useState<FileEntry | null>(null);
@@ -339,6 +347,13 @@ export default function FileBrowserPage() {
       toast.error("A policy atual não permite baixar arquivos desta pasta.");
       return;
     }
+    // The node archives direct children of one folder only, so search
+    // results from subfolders cannot share an archive with this folder's.
+    const parent = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf("/")));
+    if (entries.some((entry) => parent(entry.path) !== currentPath)) {
+      toast.error("O .zip reúne só itens desta pasta. Abra a subpasta para baixar os demais.");
+      return;
+    }
     const names = entries.map((entry) => entry.name);
     try {
       const plan = await api.archivePlan(nodeId, mount.mount_id, currentPath, names);
@@ -524,6 +539,104 @@ export default function FileBrowserPage() {
     }
   }
 
+  // Several entries are removed after one confirmation of the totals. Folders
+  // are planned first, so nothing is removed before the operator agrees; a
+  // folder that needs approval files its request while planning.
+  async function removeEntries(entries: FileEntry[]) {
+    if (entries.length === 1) return removeEntry(entries[0]);
+    if (!mount || !entries.length || removing.current) return;
+    removing.current = true;
+    setRemovingSelection(true);
+    const planning = toast.loading("Calculando o que será removido…");
+    try {
+      const plans: { entry: FileEntry; plan: DestructivePlan }[] = [];
+      const direct: FileEntry[] = [];
+      let pending = 0;
+      let planFailure: unknown = null;
+      await runLimited(entries.map((entry) => async () => {
+        // A refusal (such as too many pending approvals) stops the planning.
+        if (planFailure) return;
+        if (entry.type !== "directory") {
+          direct.push(entry);
+          return;
+        }
+        try {
+          const answer = await api.planDestructive(nodeId, mount.mount_id, { operation: "delete", source_path: entry.path });
+          if (asPendingApproval(answer)) pending++;
+          else plans.push({ entry, plan: answer as DestructivePlan });
+        } catch (error) {
+          if (planUnavailable(error as { code?: string; status?: number })) direct.push(entry);
+          else planFailure = error;
+        }
+      }));
+      toast.dismiss(planning);
+      const pendingNotice = () => {
+        if (pending) toast.info(`${pending === 1 ? "1 item aguarda" : `${pending} itens aguardam`} aprovação de uma pessoa. ${pending === 1 ? "O pedido já foi enviado." : "Os pedidos já foram enviados."}`);
+      };
+      if (planFailure) {
+        pendingNotice();
+        handleError(planFailure);
+        return;
+      }
+      const count = plans.length + direct.length;
+      if (!count) {
+        pendingNotice();
+        return;
+      }
+      const approved = await confirm({
+        title: count === 1 ? "Remover 1 item?" : `Remover ${count} itens?`,
+        description: `Em ${where}. ${bulkRemoveDescription({
+          names: [...plans.map(({ entry }) => entry), ...direct].map(fileEntryDisplayName),
+          plans: plans.map(({ plan }) => plan),
+          direct,
+          pending,
+        }, trashDays(mount))}`,
+        confirmText: count === 1 ? "Remover item" : "Remover itens",
+        destructive: true,
+      });
+      if (!approved) {
+        pendingNotice();
+        return;
+      }
+      let removed = 0;
+      const failures: unknown[] = [];
+      await runLimited([
+        ...plans.map(({ plan }) => async () => {
+          try {
+            await api.confirmDestructive(nodeId, mount.mount_id, plan.plan_id, plan.token);
+            removed++;
+          } catch (error) { failures.push(error); }
+        }),
+        ...direct.map((entry) => async () => {
+          try {
+            const answer = await api.removeFile(nodeId, mount.mount_id, entry.path, entry.type === "directory");
+            if (asPendingApproval(answer)) pending++;
+            else removed++;
+          } catch (error) { failures.push(error); }
+        }),
+      ]);
+      setSelectedEntries([]);
+      await Promise.all([refreshDirectory(), refreshJobs()]);
+      if (removed) {
+        const subject = removed === 1 ? "1 item" : `${removed} itens`;
+        toast.success(trashDays(mount)
+          ? `${subject} ${removed === 1 ? "enviado" : "enviados"} para a lixeira. Acompanhe nos jobs.`
+          : `Remoção de ${subject} iniciada. Acompanhe nos jobs.`);
+      }
+      pendingNotice();
+      if (failures.length) {
+        // One message for every failure, keeping the first error's status so an
+        // expired session still signs the person out.
+        const first = failures[0] as ApiError;
+        handleError({ ...first, message: `Não foi possível remover ${failures.length} de ${count} itens. ${first?.message || ""}`.trim() });
+      }
+    } finally {
+      toast.dismiss(planning);
+      removing.current = false;
+      setRemovingSelection(false);
+    }
+  }
+
   if (!mount) {
     return <p className="text-sm text-muted-foreground">Carregando mount…</p>;
   }
@@ -532,8 +645,8 @@ export default function FileBrowserPage() {
   const canCreate = writable && hasPermission(filePolicyPath, "create");
   const canRead = hasPermission(filePolicyPath, "read");
   const canTransferCopy = canRead;
-  const canTransferMove =
-    writable && canTransferCopy && hasPermission(filePolicyPath, "delete");
+  const canRemove = writable && hasPermission(filePolicyPath, "delete");
+  const canTransferMove = canTransferCopy && canRemove;
   // Disk usage and the selection actions share one floating bar.
   const floatingBar = diskUsageMode || selectedEntries.length > 0;
   const showingMobileDestination = mobile && destinationOpen;
@@ -545,7 +658,7 @@ export default function FileBrowserPage() {
   }
 
   return (
-    <div className={floatingBar ? "grid grid-cols-1 gap-4 pb-28" : "grid grid-cols-1 gap-4"}>
+    <div className={floatingBar ? "grid grid-cols-1 gap-4 pb-40 sm:pb-28" : "grid grid-cols-1 gap-4"}>
       {destinationOpen && (
         <div className="flex flex-wrap items-center gap-2">
           <Button size="sm" variant="outline" onClick={() => setDestinationOpen(false)}>{mobile ? "Voltar à origem" : "Fechar segundo painel"}</Button>
@@ -669,6 +782,8 @@ export default function FileBrowserPage() {
         searching={searching}
         result={diskUsageMode ? null : searchResult}
         onSearch={(query, type) => {
+          // The selection only ever holds entries on screen: a new listing drops it.
+          setSelectedEntries([]);
           if (diskUsageMode) setUsageFilter({ query, type });
           else void runSearch(query, type);
         }}
@@ -678,6 +793,7 @@ export default function FileBrowserPage() {
           setSearching(false);
           setSearchResult(null);
           setUsageFilter(null);
+          setSelectedEntries([]);
         }}
       />
 
@@ -703,10 +819,10 @@ export default function FileBrowserPage() {
           onPreview={previewEntry}
           onEdit={editEntry}
           onShare={canRead ? (entry) => setSharing(entry) : undefined}
-          onArchive={canRead ? (entry) => downloadArchive([entry]) : undefined}
+          onArchive={canRead ? downloadArchive : undefined}
           onTransferCopy={(entries) => setTransfer({ entries, operation: "copy" })}
           onTransferMove={(entries) => setTransfer({ entries, operation: "move" })}
-          onRemove={removeEntry}
+          onRemove={(entries) => void removeEntries(entries)}
           selectedPaths={selectedEntries.map((entry) => entry.path)}
           selectionLimit={transferLimit}
           onSelectionChange={setSelectedEntries}
@@ -761,7 +877,13 @@ export default function FileBrowserPage() {
       />
 
       {floatingBar && !showingMobileDestination && (
-        <div className="fixed bottom-4 left-1/2 z-30 flex w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 flex-wrap items-center justify-center gap-x-4 gap-y-2 rounded-lg border bg-popover px-4 py-3 text-popover-foreground shadow-lg">
+        <div className={cn(
+          "fixed bottom-4 left-1/2 z-30 flex w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 flex-wrap items-center justify-center gap-x-4 gap-y-2 rounded-lg border bg-popover px-4 py-3 text-popover-foreground shadow-lg",
+          // Keep clear of the transfers panel: centered in the width it leaves.
+          tracker.open && (tracker.collapsed
+            ? "lg:left-[calc(50%-1.5rem)] lg:max-w-[calc(100vw-5rem)]"
+            : "lg:left-[calc(50%-12rem)] lg:max-w-[calc(100vw-26rem)]"),
+        )}>
           {diskUsageMode && <DiskUsageTotal result={diskUsage} loading={loading} />}
           {diskUsageMode && selectedEntries.length > 0 && (
             <Separator orientation="vertical" className="hidden h-8 sm:block" />
@@ -769,9 +891,9 @@ export default function FileBrowserPage() {
           {selectedEntries.length > 0 && (
             <div className="flex flex-wrap items-center justify-center gap-3">
               <p className="text-sm">
-                {selectedEntries.length} item{selectedEntries.length === 1 ? "" : "ns"} selecionado{selectedEntries.length === 1 ? "" : "s"}
+                {selectedEntries.length} {selectedEntries.length === 1 ? "item selecionado" : "itens selecionados"}
               </p>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap justify-center gap-2">
                 <Button
                   size="sm"
                   variant="secondary"
@@ -786,6 +908,11 @@ export default function FileBrowserPage() {
                 <Button size="sm" disabled={!canTransferMove} onClick={() => setTransfer({ entries: selectedEntries, operation: "move" })}>
                   <MoveRight /> Mover para…
                 </Button>
+                {canRemove && (
+                  <Button size="sm" variant="destructive" disabled={removingSelection} onClick={() => void removeEntries(selectedEntries)}>
+                    <Trash2 /> Remover
+                  </Button>
+                )}
               </div>
             </div>
           )}

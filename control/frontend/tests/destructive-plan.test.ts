@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { destructivePlanDescription, planRequired, planUnavailable, type DestructivePlan } from "../src/lib/destructive-plan.ts";
+import { bulkRemoveDescription, destructivePlanDescription, planRequired, planUnavailable, type DestructivePlan } from "../src/lib/destructive-plan.ts";
 
 const base: DestructivePlan = {
   plan_id: "plan_1",
@@ -64,4 +64,34 @@ test("a move is created only with the confirmation of its preview", () => {
   assert.match(moveNotice("move", plan), /apagados/);
   assert.equal(moveNotice("copy", plan), "");
   assert.equal(moveNotice("move", null), "");
+});
+
+test("a multi-item delete names the entries and sums folders and loose files", () => {
+  const text = bulkRemoveDescription({
+    names: ["tree", "fotos", "a.txt", "b.txt", "c.txt", "d.txt"],
+    plans: [base, { ...base, plan_id: "plan_2", files: 1, directories: 1, bytes: 1024 }],
+    direct: [{ type: "file", size: 512 }, { type: "file", size: 512 }, { type: "file", size: 1024 }],
+    pending: 0,
+  });
+  assert.match(text, /removidos permanentemente 5 itens/);
+  assert.match(text, /tree, fotos, a\.txt, b\.txt, c\.txt e mais 1\./);
+  assert.match(text, /As pastas somam 3 arquivos em 4 pastas \(3\.0 KB\)/);
+  assert.match(text, /Os 3 arquivos avulsos somam 2\.0 KB/);
+  assert.match(text, /mudar antes da execução não é removida/);
+  assert.doesNotMatch(text, /aprovação|sem contagem/);
+});
+
+test("a multi-item delete to the trash keeps one item singular and warns that approvals stay filed", () => {
+  const text = bulkRemoveDescription({ names: ["nota.txt"], plans: [], direct: [{ type: "file", size: 7 }], pending: 1 }, 7);
+  assert.match(text, /Será movido para a lixeira 1 item, que poderá ser restaurado por 7 dias/);
+  assert.match(text, /O arquivo avulso tem 7 B/);
+  assert.match(text, /1 pasta aguarda aprovação de uma pessoa e não entra nesta remoção; o pedido já foi enviado e cancelar aqui não o retira/);
+  assert.doesNotMatch(text, /somam|mudar antes/);
+});
+
+test("folders removed without a plan are called out as removed with their content", () => {
+  const text = bulkRemoveDescription({ names: ["a", "b"], plans: [], direct: [{ type: "directory" }, { type: "directory" }], pending: 2 });
+  assert.match(text, /2 pastas serão removidas com todo o conteúdo, sem contagem prévia/);
+  assert.match(text, /2 pastas aguardam aprovação .* os pedidos já foram enviados e cancelar aqui não os retira/);
+  assert.doesNotMatch(text, /avulso/);
 });

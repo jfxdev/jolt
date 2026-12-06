@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { formatBytes } from "@/lib/format";
+import { canRevalidate, jobActions } from "@/lib/jobs";
 import type { Job, NodeInfo } from "@/lib/types";
 import { useNodes } from "@/context/NodesContext";
 import { usePermissions } from "@/context/PermissionsContext";
@@ -12,13 +13,6 @@ import { useJobEvents } from "@/hooks/useJobEvents";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { ConflictDecisionDialog } from "@/components/workspace/ConflictDecisionDialog";
-
-const actions = [
-  { state: ["running", "queued"], action: "pause", label: "Pausar" },
-  { state: ["paused", "interrupted"], action: "resume", label: "Retomar" },
-  { state: ["failed"], action: "retry", label: "Tentar novamente" },
-  { state: ["running", "queued", "paused", "interrupted", "waiting_peer", "waiting_mount", "waiting_validation", "waiting_user_decision"], action: "cancel", label: "Cancelar" },
-];
 
 export function JobDetails({ node, jobId, open, onClose, onChanged }: {
   node: NodeInfo;
@@ -91,10 +85,10 @@ export function JobDetails({ node, jobId, open, onClose, onChanged }: {
           </dl>
           {job.error && <p className="break-all text-destructive">{job.error}</p>}
           <div className="flex flex-wrap gap-2">
-            {hasPermission(policy, "execute") && actions.filter((action) => action.state.includes(job.state)).map((action) => (
+            {hasPermission(policy, "execute") && jobActions(job).map((action) => (
               <Button variant="outline" size="sm" key={action.action} disabled={busy} onClick={() => void control(action.action)}>{action.label}</Button>
             ))}
-            {job.state === "waiting_user_decision" && hasPermission(policy, "update") && <Button size="sm" onClick={() => setConflict(true)}>Resolver conflito</Button>}
+            {job.state === "waiting_user_decision" && canRevalidate(job) && hasPermission(policy, "update") && <Button size="sm" onClick={() => setConflict(true)}>Resolver conflito</Button>}
             <Button variant="link" size="sm" render={<Link to={`/nodes/${encodeURIComponent(node.node_id)}`} />}>Abrir node</Button>
           </div>
           {conflict && <ConflictDecisionDialog nodeId={node.node_id} job={job} onClose={() => setConflict(false)} onResolved={() => { void load(); onChanged(); }} />}

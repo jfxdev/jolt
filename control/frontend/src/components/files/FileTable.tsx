@@ -24,8 +24,11 @@ import { formatBytes, formatDate } from "@/lib/format";
 import {
   ContextMenu,
   ContextMenuContent,
+  ContextMenuGroup,
   ContextMenuItem,
+  ContextMenuLabel,
   ContextMenuSeparator,
+  ContextMenuShortcut,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -39,6 +42,8 @@ import {
 } from "@/components/ui/table";
 
 const BLOCKED_MESSAGE = "Bloqueado pela política de acesso: o arquivo aparece, mas não pode ser aberto, baixado nem alterado.";
+// A disabled menu item takes no pointer, so the reason is shown in the item.
+const singleOnly = <ContextMenuShortcut>1 item</ContextMenuShortcut>;
 
 interface Props {
   files: FileEntry[];
@@ -55,10 +60,12 @@ interface Props {
   /** onShare and onArchive are omitted when the caller cannot read the path,
    * so the actions never render as enabled-but-forbidden. */
   onShare?: (entry: FileEntry) => void;
-  onArchive?: (entry: FileEntry) => void;
+  /** The actions taking entries act on the whole selection when the row
+   * opened is part of a multi-item selection, and on that row otherwise. */
+  onArchive?: (entries: FileEntry[]) => void;
   onTransferCopy: (entries: FileEntry[]) => void;
   onTransferMove: (entries: FileEntry[]) => void;
-  onRemove: (entry: FileEntry) => void;
+  onRemove: (entries: FileEntry[]) => void;
   selectedPaths: string[];
   selectionLimit: number;
   onSelectionChange: (entries: FileEntry[]) => void;
@@ -101,6 +108,7 @@ export function FileTable({
   const selected = new Set(selectedPaths);
   const selectable = files.filter((entry) => entry.type !== "symlink" && !entry.blocked);
   const allSelected = selectable.length > 0 && selectable.every((entry) => selected.has(entry.path));
+  const selectedEntries = files.filter((entry) => selected.has(entry.path));
 
   function setSelected(entry: FileEntry, checked: boolean) {
     if (entry.type === "symlink" || entry.blocked) return;
@@ -128,6 +136,87 @@ export function FileTable({
       return;
     }
     onSelectionChange(selectable);
+  }
+
+  function menuItems(entry: FileEntry) {
+    const multi = selectedEntries.length > 1 && selected.has(entry.path);
+    const targets = multi ? selectedEntries : [entry];
+    return entry.blocked ? (
+      <ContextMenuItem disabled>
+        <Lock />
+        Bloqueado pela política de acesso
+      </ContextMenuItem>
+    ) : (
+      <>
+        {multi && (
+          <ContextMenuGroup>
+            <ContextMenuLabel>{selectedEntries.length} itens selecionados</ContextMenuLabel>
+          </ContextMenuGroup>
+        )}
+        {/* Several files download together as the .zip below. */}
+        <ContextMenuItem disabled={multi && entry.type !== "directory"} onClick={() => onDownload(entry)}>
+          {entry.type === "directory" ? <FolderOpen /> : <Download />}
+          {entry.type === "directory" ? "Abrir" : "Baixar"}
+          {multi && entry.type !== "directory" && singleOnly}
+        </ContextMenuItem>
+        {entry.type === "file" &&
+          canRead &&
+          mediaInfoForFilename(entry.name) && (
+            <ContextMenuItem disabled={multi} onClick={() => onPreview(entry)}>
+              <Eye />
+              Ver
+              {multi && singleOnly}
+            </ContextMenuItem>
+          )}
+        {entry.type === "file" && canRead && isEditableTextFilename(entry.name) && (
+          <ContextMenuItem
+            disabled={multi || !isWithinTextEditorLimit(entry.size)}
+            title={
+              isWithinTextEditorLimit(entry.size)
+                ? "Editar arquivo"
+                : `O editor aceita arquivos de até ${TEXT_EDITOR_MAX_BYTES / 1024} KB`
+            }
+            onClick={() => onEdit(entry)}
+          >
+            <FilePenLine />
+            Editar
+            {multi && singleOnly}
+          </ContextMenuItem>
+        )}
+        {onArchive && (multi || entry.type === "directory") && (
+          <ContextMenuItem onClick={() => onArchive(targets)}>
+            <FolderArchive />
+            Baixar como .zip
+          </ContextMenuItem>
+        )}
+        {onShare && entry.type !== "symlink" && (
+          <ContextMenuItem disabled={multi} onClick={() => onShare(entry)}>
+            <Link2 />
+            Criar link público…
+            {multi && singleOnly}
+          </ContextMenuItem>
+        )}
+        {(canTransferCopy || canTransferMove || canRemove) && <ContextMenuSeparator />}
+        {canTransferCopy && entry.type !== "symlink" && (
+          <ContextMenuItem onClick={() => onTransferCopy(targets)}>
+            <Copy />
+            Copiar para…
+          </ContextMenuItem>
+        )}
+        {canTransferMove && entry.type !== "symlink" && (
+          <ContextMenuItem onClick={() => onTransferMove(targets)}>
+            <MoveRight />
+            Mover para…
+          </ContextMenuItem>
+        )}
+        {canRemove && (
+          <ContextMenuItem variant="destructive" onClick={() => onRemove(targets)}>
+            <Trash2 />
+            Remover
+          </ContextMenuItem>
+        )}
+      </>
+    );
   }
 
   return (
@@ -216,72 +305,7 @@ export function FileTable({
                 </TableCell>
               </ContextMenuTrigger>
               <ContextMenuContent>
-                {entry.blocked ? (
-                  <ContextMenuItem disabled>
-                    <Lock />
-                    Bloqueado pela política de acesso
-                  </ContextMenuItem>
-                ) : (
-                  <>
-                <ContextMenuItem onClick={() => onDownload(entry)}>
-                  {entry.type === "directory" ? <FolderOpen /> : <Download />}
-                  {entry.type === "directory" ? "Abrir" : "Baixar"}
-                </ContextMenuItem>
-                {entry.type === "file" &&
-                  canRead &&
-                  mediaInfoForFilename(entry.name) && (
-                    <ContextMenuItem onClick={() => onPreview(entry)}>
-                      <Eye />
-                      Ver
-                    </ContextMenuItem>
-                  )}
-                {entry.type === "file" && canRead && isEditableTextFilename(entry.name) && (
-                  <ContextMenuItem
-                    disabled={!isWithinTextEditorLimit(entry.size)}
-                    title={
-                      isWithinTextEditorLimit(entry.size)
-                        ? "Editar arquivo"
-                        : `O editor aceita arquivos de até ${TEXT_EDITOR_MAX_BYTES / 1024} KB`
-                    }
-                    onClick={() => onEdit(entry)}
-                  >
-                    <FilePenLine />
-                    Editar
-                  </ContextMenuItem>
-                )}
-                {onArchive && entry.type === "directory" && (
-                  <ContextMenuItem onClick={() => onArchive(entry)}>
-                    <FolderArchive />
-                    Baixar como .zip
-                  </ContextMenuItem>
-                )}
-                {onShare && entry.type !== "symlink" && (
-                  <ContextMenuItem onClick={() => onShare(entry)}>
-                    <Link2 />
-                    Criar link público…
-                  </ContextMenuItem>
-                )}
-                {(canTransferCopy || canTransferMove || canRemove) && <ContextMenuSeparator />}
-                {canTransferCopy && entry.type !== "symlink" && (
-                  <ContextMenuItem onClick={() => onTransferCopy([entry])}>
-                    <Copy />
-                    Copiar para…
-                  </ContextMenuItem>
-                )}
-                {canTransferMove && entry.type !== "symlink" && (
-                  <ContextMenuItem onClick={() => onTransferMove([entry])}>
-                    <MoveRight />
-                    Mover para…
-                  </ContextMenuItem>
-                )}
-                {canRemove && (
-                  <ContextMenuItem variant="destructive" onClick={() => onRemove(entry)}>
-                    <Trash2 />
-                    Remover
-                  </ContextMenuItem>
-                )}
-                  </>
-                )}
+                {menuItems(entry)}
               </ContextMenuContent>
             </ContextMenu>
           ))}
